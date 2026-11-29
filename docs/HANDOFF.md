@@ -1,4 +1,4 @@
-# HANDOFF: Phase 5 done (plan `docs/PHASE5_PLAN.md`; P5.0a–P5.5, D-073 to D-079); next Phase 6's plan (updated 2026-11-22)
+# HANDOFF: Phase 6's tasks done (plan `docs/PHASE6_PLAN.md`; P6.1a–P6.4, D-080 to D-085), 🛑 G6a passed (D-086), 🛑 G6b passed (D-087); next, 5 consecutive unattended sessions (updated 2026-11-27)
 
 **Latest:**
 - **Phase 4's plan is approved** (2026-10-14), now at `docs/PHASE4_PLAN.md`. Its file under `~\.claude\plans` was removed by Claude Code's cleanup of old files; the copy in the repository is its unchanged text (D-068). Order: P4.0a, P4.0b, P4.0c, P4.1–P4.6, 🛑 G4a, P4.7–P4.10, 🛑 G4b.
@@ -226,6 +226,71 @@
     - Phase 5's "Done when" holds: both reports render from a multi-day fixture journal and from G4b's replayed one; the DSL and promotion are fully tested; a full playbook fits the packs' size caps.
   - **Next: Phase 6's plan,** in plan mode: the scheduler (P6.1), the watchdog (P6.2), retention and backups (P6.3), the RUNBOOK (P6.4), then gates G6a and G6b.
   - **Nothing from Phase 5 is committed;** commit when you're ready.
+- **Phase 6's plan is approved** (2026-11-23): `docs/PHASE6_PLAN.md`.
+  - **Commits:** yours. `0997717` holds Phase 5, `9993a01` P6.1a–P6.2b, and `29158c7` P6.3. P6.4 isn't committed yet.
+  - **Your four decisions:**
+    - the watchdog runs every minute;
+    - Task Scheduler runs the jobs under S4U;
+    - Windows only;
+    - retention keeps recordings and LLM artifacts through the current epoch.
+
+    Approving the plan also approved how S§8's criterion 4 is computed.
+  - **P6.1a (D-080), the scheduler:**
+    - the tasks: `run-day` at 08:25, `watchdog` every minute 09:25–16:05, and `weekly-job` on Saturday at 10:00;
+    - the scheduled wrapper:
+      - each job's output goes to `runtime/logs/scheduled/`;
+      - a failure is journaled and pushed once a day;
+      - a run-day that fails before BOOT is retried until 09:20;
+    - `trader schedule show|install|uninstall|check`, and `trader weekly-job`.
+  - **P6.1b (D-081), unattended sessions:**
+    - what makes a session unattended, and criterion 4: 20 consecutive unattended sessions without a P1;
+    - the weekly report's Operations table;
+    - run-day keeps the PC awake;
+    - doctor's `machine.sleep` and `notify` lines.
+  - **P6.2a (D-082):** `trader watchdog` and its rules (RISK §6), and the flatten it shares with `trader flatten`.
+  - **P6.2b (D-083), the engine's side:**
+    - the heartbeat's `pid`, its per-book `flattening` flag, and a beat as BOOT begins;
+    - `watchdog_silent`;
+    - `claude` calls that die with the engine;
+    - `smoke paper --marketable --hold`, the fire drill's first step.
+
+    An adversarial review's 3 majors and 10 minors are fixed. The worst: `trader flatten` now halts before any network call.
+  - **P6.3 (D-084), backups and retention:**
+    - backups are checked and self-contained, since a stray `-wal` could rewrite one;
+    - the optional `storage.backup_copy_dir`;
+    - `trader backup` and `trader retention`;
+    - `disk_low`.
+  - **P6.4 (D-085):** `docs/RUNBOOK.md`. A test checks that every `trader` command and option it quotes exists.
+  - **Before G6a (yours):**
+    1. Your `9993a01` committed `config/settings.yaml` with `max_turns: 3` for all three roles. D-073 set 4, to leave turns for the CLI's schema retries. If 3 wasn't meant, set the three back to 4. The indented first line is a comment, and harmless.
+    2. Notifications (H0.5): set up ntfy or Discord. `schedule install` refuses without them.
+    3. The PC: Windows Update's active hours 08:00–17:00, the Windows Time service on automatic, and either never sleeping on AC or wake timers on (RUNBOOK §8).
+    4. Optional:
+       - `storage.backup_copy_dir`;
+       - Alpaca's `no_shorting` on both paper accounts (doctor warns until it's set).
+  - **🛑 G6a passed 2026-11-24 (D-086).**
+    - Installed at 09:50 under S4U.
+    - The probe, run as the task, passed doctor with 0 FAIL and 0 WARN, and pushed through Discord. So S4U reaches the network.
+    - The first runs are on 2026-11-25.
+  - **The first scheduled day, 2026-11-25,** ran: run-day started at 08:25 and reached TRADING at 09:35. The watchdog ran every minute with verdict `ok`.
+  - **🛑 G6b passed 2026-11-27 (D-087).**
+    - The first attempt, on 11-25 at 15:18, was refused by R-007: Book A had already filled its 2 entries for the day. So RUNBOOK §10 now runs the drill early in the session.
+    - **On 11-27:**
+      - the smoke bought 1 F under its stop at 10:00, and you killed the engine at about 10:01:35;
+      - the watchdog's 10:03 run halted Book A, sold F at market and pushed the P1 `engine_down_flattened` at 10:03:30;
+      - run-day, restarted at 10:52, finished the day with both books' cash matching the broker's;
+      - `resume` lifted Book A's halt.
+    - **Found:**
+      - the PC had been put to sleep at 02:56, and its wake timer woke it at 08:27, so run-day started then. RUNBOOK §8 now says never to sleep it during a session;
+      - RUNBOOK §6.6 now says a restart re-arms the scan's signals and keeps trading (D-043).
+  - **The first weekly job, 2026-11-28,** ran at 15:50, 6 minutes after you woke the PC. The job doesn't wake it (D-088).
+    - `weekly-2026-48` shows no unattended sessions, as expected: 11-23 and 11-24 came before the schedule, 11-25 had the smoke, and 11-27 the drill's restart.
+    - Follow-up issue 11 is the drill's P1.
+  - **Next: 5 consecutive unattended A+B sessions, from Monday 2026-11-30,** shown in the weekly report's Operations table and by `schedule show`. And you read the RUNBOOK. To keep each session unattended:
+    - **Run no `halt`, `flatten`, `resume`, `smoke paper` or `run-day` by hand,** even after the close. Each writes a `human` row for the day it runs, and that session stops counting. One run on a weekend counts against Monday.
+    - **Windows Update's active hours** are 08:00–17:00, set by hand on 2026-11-27 and read back as 8 and 17. Leave them on *Manually* (RUNBOOK §8).
+    - **Don't put the PC to sleep** from 08:25 until run-day exits.
+    - **Book A's losing streak is 4;** RISK §5's breaker is 5. One more session in which Book A trades and loses halts it until you resume it, and that resume restarts the count.
 - **New since G3, for the G4b runbook** (kept for reference):
   - **Book B's milestones** (D-069):
     - `book B ready` at boot, and `news started`;
@@ -252,7 +317,7 @@
   - **`--dry-run` prints the ledger's E before the fees are booked,** so it can differ by a few cents from the E boot uses.
   - **A size skip reads `capacity_positions` or `capacity_entries`** when R-006 or R-007 also binds (D-056), where it used to read `insufficient_settled_cash`.
 
-To resume: read this block, the STATUS block in `docs/PLAN.md`, `CLAUDE.md`, D-072, D-079, and PLAN's Phase 6. The G4b runbook below is done (D-072); keep it for the next supervised session. The G4a runbook after it is done (D-067); keep it for rerunning the smoke test after a Claude Code update. The G3 runbook further down served both of its runs. Everything below the line further down is the older G2 handoff, kept for its environment notes and the Phase 2 code map.
+To resume: read this block, the STATUS block in `docs/PLAN.md`, `CLAUDE.md`, `docs/RUNBOOK.md`, D-080 to D-087, and PLAN's Phase 6. The G4b runbook below is done (D-072); keep it for the next supervised session. The G4a runbook after it is done (D-067); keep it for rerunning the smoke test after a Claude Code update. The G3 runbook further down served both of its runs. Everything below the line further down is the older G2 handoff, kept for its environment notes and the Phase 2 code map.
 
 ## 🛑 G4b: the supervised A+B paper session (the human)
 

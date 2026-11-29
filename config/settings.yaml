@@ -127,7 +127,7 @@ edgar:
   flag_forms: ["S-1", "S-1/A", "S-3", "S-3ASR", "F-1", "F-3", "424B1", "424B2", "424B3", "424B4", "424B5", "424B7", "8-K", "6-K", "DEF 14A", "10-Q", "10-K"]
 
 notify:
-  provider: none                 # none | ntfy | discord
+  provider: discord              # none | ntfy | discord
   ntfy_server: https://ntfy.sh
   ntfy_topic_env: NTFY_TOPIC     # topic name is a secret-ish value; keep it in .env
   discord_webhook_env: DISCORD_WEBHOOK_URL

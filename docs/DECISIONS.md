@@ -3505,6 +3505,157 @@ Append-only. Each entry records context, the decision, its consequences, and sou
 - **Spec updates:** A§2, §3 (16:30), §4.8, §4.11, §9 and §11; RISK §9 (disk, backups) and §11 (`backup_failed`, `disk_low`, `retention_failed`); CLAUDE.md's commands; `settings.example.yaml` (`backup_copy_dir: null`); PLAN.
 - **Verified:** 1878 tests pass, and the symlink test skips; ruff, its formatter and mypy are clean. The goldens (A+B, Book A, G3, G4b) and the daily report are unchanged.
 
+## D-085 — P6.4: `docs/RUNBOOK.md`, and a test that its commands exist
+- **Date:** 2026-11-24 · **Status:** Accepted (the Phase 6 plan's decision 23).
+- **`docs/RUNBOOK.md`** is for whoever operates the bot. Its sections:
+  - the emergency stop;
+  - what runs when, and where things are;
+  - the daily 2-minute check;
+  - reading the reports, `heartbeat.json`, `watchdog.json` and the logs;
+  - halt, resume and flatten, and what lifts each halt;
+  - every P1 and P2 code the code raises, with what to do;
+  - after a P1;
+  - the common failures (PLAN's list, plus a missed run, disk and backups, alerts that don't arrive, and restoring the journal);
+  - renewals and key rotation;
+  - the operating rules;
+  - the schedule (G6a), pausing and removing it;
+  - the fire drill (G6b);
+  - backups and retention.
+- **`tests/unit/test_runbook.py`** walks the CLI's real command tree for every `trader …` the runbook quotes, its options included, so a renamed command fails a test rather than an incident. A second test shows the check catches a wrong command and a wrong option.
+- **What the runbook settles that no spec said:**
+  - **Wait for the watchdog's alert before restarting run-day after a dead engine** (the plan's item, with no reason recorded). The alert is journaled once the watchdog's flatten has finished. An engine started earlier would write its BOOT beat into the middle of the watchdog's cancels and sells, which is the "two flatteners" case of D-083's limitations.
+  - **With the PC down, positions are protected only until 16:00.** The OTO entries are `time_in_force: day` (`execution/orders.py`), so their stop legs lapse at the close. Nothing on the PC can then place the GTC stops, so the runbook says to close the positions from Alpaca's dashboard before 16:00.
+  - **A P1 always leaves its book halted.** The engine's and the watchdog's P1s halt `p1_incident`; `watchdog_overnight` places GTC stops under that halt; `trader flatten`'s `not_flat` leaves its own `manual` halt.
+  - **Restoring a backup moves the damaged journal's `-wal` and `-shm` away with it,** for D-084's reason: SQLite would apply that `-wal` to the restored file.
+- **Windows commands checked against Microsoft's docs (2026-11-24):**
+  - **`schtasks /change`:** `/tn` with `/DISABLE` or `/ENABLE`. The page says changing tasks needs the Administrators group, so the runbook marks it *elevated*. The page doesn't mention folder paths such as `\ai-day-trader\run-day`, which the tasks already use with `/Create` and `/Query`.
+  - **`Set-Service -StartupType`:** `Automatic` is a valid value, and the cmdlet "requires elevated permissions".
+  - **`w32tm /resync` and `w32tm /query /status`:** both need the Administrators group. The service is `w32time`.
+  - **`powercfg`:** `/availablesleepstates` (or `/a`) lists the sleep states. The page doesn't say which `standby-timeout-ac` value means never, so the runbook gives no `powercfg` value: it sets sleep in the UI and relies on doctor's `machine.sleep` line, which reads the real settings (D-081).
+  - **Windows Update's active hours:** the page fetched didn't cover them. The runbook gives the Windows 11 Settings path (Windows Update → Advanced options → Active hours).
+- **Spec updates:** `docs/HANDOFF.md` (Phase 6, and what's left before G6a and G6b); PLAN: P6.4 ticked, and STATUS.
+- **Verified:** 1880 tests pass, and the symlink test skips; ruff, its formatter and mypy are clean.
+
+## D-086 — 🛑 G6a passed: the schedule installed under S4U, and S4U reaches the network
+- **Date:** 2026-11-24 · **Status:** Accepted. G6a is the human's gate. The human ran `trader schedule show`, `install` and `check`, and reported every step done. The evidence below is what those commands left on disk: `runtime/schedule.json`, `runtime/schedule/*.xml` and the probe's log.
+- **Notifications (H0.5):** Discord (`notify.provider: discord`, the webhook in `.env`). `trader notify test` and the probe's push went through.
+  - **Discord's two caveats,** now in RUNBOOK §6.9:
+    - its messages carry no priority, where ntfy would mark a P1 urgent;
+    - Discord holds back phone pushes while the human is active in Discord on a computer.
+  - The server's notifications must be set to All Messages, since the bot's messages mention no one.
+- **Installed** 2026-11-24 at 09:50 ET, as `MSI2023\Admin` with the logon S4U, in zone Eastern Standard Time, under `D:\Projects\StockExperiment`. Three tasks were registered, read back from `runtime/schedule/*.xml`:
+
+  | Task | Trigger | Limit | Priority | Wakes the PC |
+  |---|---|---|---|---|
+  | `run-day` | Mon–Fri 08:25, from 2026-11-25 | 10 h | 4 | yes |
+  | `watchdog` | Mon–Fri 09:25, every minute (PT1M) for 6 h 40 min | 4 min | 4 | yes |
+  | `weekly-job` | Saturday 10:00 (first 2026-11-28) | 1 h | 7 | no |
+
+  - **Every task:** LeastPrivilege; StartWhenAvailable; the action is `.venv\Scripts\python.exe -m trader.ops.scheduled --root D:\Projects\StockExperiment <command>`.
+  - Nothing fires on the day of installing, as D-080 set.
+- **`trader schedule check`'s probe, run as the task** (`runtime/logs/scheduled/schedule-probe-2026-11-24.log`, `exit 0`): doctor found 0 FAIL and 0 WARN.
+  - **Alpaca:** both paper accounts ACTIVE, at $990.08 and $994.79, flat. Neither may short: the D-083 warning didn't appear.
+  - **The rest:**
+    - the clock is 0.04 s from Alpaca's;
+    - SIP history and the movers screener work;
+    - the journal is schema v10 in WAL;
+    - 1,031 GB are free;
+    - `backup.copy` skips (not set);
+    - `machine.sleep`: never sleeps on AC, wake timers on;
+    - `notify`: discord;
+    - `claude.version` 2.1.296, found on the task's PATH (`C:\Users\Admin\.local\bin\claude.EXE`), so `llm.claude_bin` needs no full path;
+    - `claude.auth`: oauth_token, isolated config dir;
+    - the token is 47 days old;
+    - `events`: one in the next 14 days.
+  - Then `sent through discord` and `PROBE PASSED`.
+- **D-080's open question is answered.** Microsoft's docs say S4U has "no access to the network". On this PC an S4U task reached Alpaca's trading and data APIs, Discord's webhook and `claude auth status` over HTTPS. So that line concerns network logons, such as file shares, not outbound connections. `--logon interactive` isn't needed.
+- **Left as found:** `max_turns` stays 3 for all three roles, as the human's `9993a01` committed it. D-073 had set 4, for the CLI's schema retries. No `storage.backup_copy_dir`.
+- **Records:**
+  - PLAN: G6a ticked; H0.4 (this PC, and doctor's `machine.sleep` passes) and H0.5 (Discord) ticked; STATUS;
+  - HANDOFF;
+  - RUNBOOK §6.9 (Discord).
+- **Next: 🛑 G6b,** the fire drill (RUNBOOK §10), on a scheduled trading day at about 10:00 ET with the human at the PC. Then 5 consecutive unattended A+B sessions.
+
+## D-087 — 🛑 G6b passed: the watchdog flattened a killed engine's share and pushed the P1 in about 2 minutes
+- **Date:** 2026-11-27 · **Status:** Accepted. G6b is the human's gate. The human ran RUNBOOK §10's steps and pasted the outputs of the smoke, run-day's restart and `resume`, and every Discord message since G6a, the P1 among them. The rest of the evidence is what the run left on disk: `runtime/watchdog.json`, the scheduled logs and the journal.
+- **The first attempt, 2026-11-25 at 15:18, was refused by R-007.**
+  - Book A had already filled COLD (10:30) and BNAI (12:08), its two entries for the day (`max_entries_per_day: 2`). The gate refused, and nothing was sent.
+  - `smoke paper` writes the day's `human` row before the gate checks, so 11-25 doesn't count as unattended.
+  - **RUNBOOK §10 changed:** the drill now runs early in the session, once the heartbeat reads TRADING (about 09:35) and before Book A has filled its two entries. D-086 had said "about 10:00". §10 also names the gate's other refusals (R-006, and R-008 with `--symbol`) and the entry window.
+- **The drill, 2026-11-27** (a 13:00 early close), in the session the scheduler started:
+
+  | ET | What happened |
+  |---|---|
+  | 10:00:23–26 | `smoke paper --marketable --hold`: the gate approved; 1 F filled at 12.20, its stop leg at 11.98; `SMOKE PASSED` |
+  | ~10:01:35 | The human killed the engine (`Stop-Process -Force` on the heartbeat's pid). Its last heartbeat was 10:01:31 |
+  | 10:02:01 | The watchdog read the heartbeat at 30 s old. That is under its 60 s limit, so the verdict was `ok` |
+  | 10:03:01–26 | The next run found it stale, read it again 25 s later (115 s old), halted Book A `p1_incident` and set the `flattening` marker |
+  | 10:03:27–29 | It cancelled the stop leg and sold F at market, filled at 12.23 |
+  | 10:03:30 | It cleared the marker, raised the P1 `engine_down_flattened` and pushed it through Discord. `alerted_at` is stamped only after a send succeeds. `watchdog.json`: verdict `acted`, Book A `flat` |
+
+  - **Pass:**
+    - the P1 went out about 2 minutes after the kill, inside the gate's 5, and reached the human's Discord at 10:03 as "P1 engine_down_flattened";
+    - Book A was flat at Alpaca;
+    - Book A was halted `p1_incident`;
+    - the verdict was `acted`.
+  - **The 2 minutes** is the design (D-082): a heartbeat counts as fresh under 60 s, and a stale one is read again after 25 s. So a death is seen within about 2.5 minutes of the last beat.
+- **The rest of the day:**
+  - **run-day, restarted by hand at 10:52,** reached TRADING 2.6 s after BOOT.
+    - A restart resumes the day's saved scan, so `late_start` doesn't apply. It re-armed the 7 signals that had no orders, after a fresh arm check (D-043). One, PVAL, was already through its trigger but under `max_chase`, so it fired at once.
+    - Book B took PVAL and VFLO. Book A was halted, and its two entries were used (EQH, and the drill's F).
+    - RUNBOOK §6.6 now says a restart keeps trading.
+  - **It reached DONE at 13:30.**
+    - The EOD's cash matched the broker's for both books (A $980.93, B $992.58, residual 0.00), so the watchdog's sell was booked once.
+    - The review ran; the backup `trader-2026-11-27.db` was written; retention had nothing to delete.
+    - The end-of-day push read "incidents P1 1, P2 0".
+  - **`trader resume --book A` at 13:45** lifted `p1_incident`. Book B was never halted.
+- **Found on the way:**
+  - **The PC had been put to sleep** at 02:56. The Kernel-Power event gives the reason as "Application API", a sleep the Start menu or a program asked for; the AC idle timeout is never.
+    - The ACPI wake alarm, a wake timer, woke it at 08:27:10. Task Scheduler started run-day then, rather than at 08:25. That was harmless, ahead of the 09:00 pre-market scan.
+    - In the week before, the PC was put to sleep the same way 4 more times, and each time the power button woke it.
+    - **RUNBOOK §8 changed:** sleeping the PC overnight is fine, since the wake timer starts run-day; never put it to sleep during a session. Asleep, neither the engine nor the watchdog runs, and run-day's keep-awake stops only the idle timer.
+  - **Book A's losing streak is 4,** and RISK §5's breaker is 5; Book B's is 3.
+    - One more session in which Book A trades and loses halts Book A until a human resumes it (a P2).
+    - That resume is a human action, so it restarts the count of unattended sessions.
+    - A session without trades, or with a gain, resets the streak (D-048).
+  - **Windows Update's active hours** still read 14:00–08:00 during the drill. That afternoon the human set them to 08:00–17:00 by hand (Settings, *Manually*), and they read back as 8 and 17 (RUNBOOK §8).
+- **Records:**
+  - PLAN: G6b ticked; STATUS;
+  - RUNBOOK §6.6 (a restart keeps trading), §8 (sleep) and §10 (the drill's timing);
+  - HANDOFF.
+- **Next:** Phase 6's "Done when": 5 consecutive unattended A+B sessions, from Monday 2026-11-30, and the human reading the RUNBOOK. The weekly report's Operations table and `trader schedule show` list the sessions.
+
+## D-088 — Task Scheduler and sleep: a missed Saturday job runs once the PC wakes, and the watchdog's repetition counts only time awake
+- **Date:** 2026-11-28 · **Status:** Accepted. These are observations, and no code changed.
+  - **Sources:** the System event log, `schtasks /Query`, and `runtime/logs/scheduled/`.
+  - **Task Scheduler's own history is off** on this PC: `Microsoft-Windows-TaskScheduler/Operational` reads `enabled: false`.
+- **The first weekly job ran 5 h 50 min late.**
+  - **Why:**
+    - the PC had been put to sleep at 01:33 ("Application API"), and the keyboard or mouse woke it at 15:44:15;
+    - `weekly-job` doesn't wake the PC (D-080), so its 10:00 start was missed.
+  - **The catch-up:** `StartWhenAvailable` started it at 15:50:14, 6 minutes after the wake.
+    - It ran for 3 s and exited 0.
+    - `lessons evaluate --promote` found no lessons.
+    - `report weekly` wrote `weekly-2026-48.{md,html}`.
+  - **Microsoft's TaskSettings.StartWhenAvailable page:**
+    - missed tasks "are started after a delay. The default delay is 10 minutes";
+    - the property "applies only to time-based tasks with an end boundary or time-based tasks that are set to repeat infinitely". The weekly trigger has neither, and it caught up anyway.
+  - **If the PC sleeps all weekend,** the job runs on Monday a few minutes after run-day's 08:25 wake, beside run-day. That is harmless:
+    - the job places no orders and makes no LLM calls;
+    - it uses the journal for a few seconds;
+    - only run-day's `scheduled_job_failed` disqualifies a session (`memory/unattended.py`).
+- **The watchdog's repetition doesn't wake the PC, and its window counts only time awake.**
+  - **On 2026-11-26** (Thanksgiving, no session):
+    - the PC was put to sleep at 10:17:14, and the power button woke it at 21:05:01;
+    - the watchdog task has WakeToRun, but none of its repetitions woke the PC in between, whereas run-day's 08:25 trigger did wake it on 11-27 (D-087).
+  - **After the wake it ran every minute until 02:52 on 11-27.**
+    - At 10:17 the window, 09:25 to 16:05, had 5 h 48 min left, and 21:05 plus 5 h 48 min is 02:53.
+    - Each run exited within a second: first a holiday, then outside the window.
+  - **So a sleep during a session's window:**
+    - leaves the positions with neither the engine nor the watchdog until a human wakes the PC, as RUNBOOK §8 says;
+    - pushes the watchdog's remaining runs past 16:05, where they do nothing.
+- **Records:** RUNBOOK §8 (the watchdog's runs, and the Saturday job); HANDOFF.
+
 ## Open questions to resolve during the build (record answers as new entries)
 
 - **Q1 (P1.2):** Is Alpaca's `movers` (top market movers) endpoint available on the free plan? If not, use the IEX snapshot gap scan. **Partly answered: D-024** (the 09:00 scan uses snapshots either way); doctor's `data.movers` check records availability once keys exist. **Answered by doctor on 2026-10-10: available** (`data.movers` PASS; the screener returned 10 gainers).
