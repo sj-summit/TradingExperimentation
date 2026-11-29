@@ -262,7 +262,7 @@
     - `disk_low`.
   - **P6.4 (D-085):** `docs/RUNBOOK.md`. A test checks that every `trader` command and option it quotes exists.
   - **Before G6a (yours):**
-    1. Your `9993a01` committed `config/settings.yaml` with `max_turns: 3` for all three roles. D-073 set 4, to leave turns for the CLI's schema retries. If 3 wasn't meant, set the three back to 4. The indented first line is a comment, and harmless.
+    1. Your `9993a01` committed `config/settings.yaml` with `max_turns: 3` for all three roles. D-073 set 4, to leave turns for the CLI's schema retries. **Settled 2026-11-28 (D-089):** you chose 4, and all three roles are back at 4. The indented first line is a comment, and harmless.
     2. Notifications (H0.5): set up ntfy or Discord. `schedule install` refuses without them.
     3. The PC: Windows Update's active hours 08:00–17:00, the Windows Time service on automatic, and either never sleeping on AC or wake timers on (RUNBOOK §8).
     4. Optional:
@@ -286,7 +286,7 @@
   - **The first weekly job, 2026-11-28,** ran at 15:50, 6 minutes after you woke the PC. The job doesn't wake it (D-088).
     - `weekly-2026-48` shows no unattended sessions, as expected: 11-23 and 11-24 came before the schedule, 11-25 had the smoke, and 11-27 the drill's restart.
     - Follow-up issue 11 is the drill's P1.
-  - **Next: 5 consecutive unattended A+B sessions, from Monday 2026-11-30,** shown in the weekly report's Operations table and by `schedule show`. And you read the RUNBOOK. To keep each session unattended:
+  - **Next: 5 consecutive unattended A+B sessions, from Monday 2026-11-30,** shown in the weekly report's Operations table and by `schedule show`. And you read the RUNBOOK. Phase 7 starts only after both (your call, 2026-11-28), and no code changes while the sessions run. To keep each session unattended:
     - **Run no `halt`, `flatten`, `resume`, `smoke paper` or `run-day` by hand,** even after the close. Each writes a `human` row for the day it runs, and that session stops counting. One run on a weekend counts against Monday.
     - **Windows Update's active hours** are 08:00–17:00, set by hand on 2026-11-27 and read back as 8 and 17. Leave them on *Manually* (RUNBOOK §8).
     - **Don't put the PC to sleep** from 08:25 until run-day exits.

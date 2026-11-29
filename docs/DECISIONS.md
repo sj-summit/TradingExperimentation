@@ -3656,6 +3656,23 @@ Append-only. Each entry records context, the decision, its consequences, and sou
     - pushes the watchdog's remaining runs past 16:05, where they do nothing.
 - **Records:** RUNBOOK §8 (the watchdog's runs, and the Saturday job); HANDOFF.
 
+## D-089 — `max_turns` back to 4 for all three roles, before the unattended sessions; Phase 7 waits for them
+- **Date:** 2026-11-28 (a Saturday, outside any session) · **Status:** Accepted. The human chose 4.
+- **Why:** D-073 set 4 for all three roles. The answer takes 2 turns (D-067), which leaves 2 spare for the CLI's schema retries.
+  - The human's `9993a01` had committed `config/settings.yaml` with 3, and this has been an open question since the Phase 6 plan.
+  - At 3, all 9 Claude calls from 2026-11-20 to 11-27 succeeded (`llm_calls`: `ok`, subtype `success`), so nothing had failed.
+- **The change:** `llm.roles.{premarket,vet,review}.max_turns: 4`, with D-073's comment as in `settings.example.yaml`.
+  - The file validates; it was read without `.env`.
+  - The line endings stay LF throughout, as committed.
+- **What the first session will show:**
+  - **The fingerprint:** it changes only in the three roles' `argv`, the `--max-turns` flag: `aec06f2e25b282b7…` → `a612ec0dd566ef29…`. Prompts, schemas and the pack version are unchanged.
+  - **The incident:** run-day's boot on 2026-11-30 raises one P3 `llm_fingerprint_changed (roles.premarket.argv, roles.review.argv, roles.vet.argv)`.
+    - A P3 isn't pushed, and it doesn't affect the unattended count (D-081).
+    - The day's review may raise it as a follow-up, as it did for 11-25's `pack_version`. This entry is the answer.
+  - **The epoch:** epoch 0 is the shakedown (D-075), so the change starts no new epoch. It lands before the 5 sessions, so they all run one setup.
+- **The human's call, the same day:** Phase 7 starts only after Phase 6's "Done when": the 5 unattended sessions and the human reading the RUNBOOK. Until then the code doesn't change.
+- **Records:** PLAN STATUS; HANDOFF.
+
 ## Open questions to resolve during the build (record answers as new entries)
 
 - **Q1 (P1.2):** Is Alpaca's `movers` (top market movers) endpoint available on the free plan? If not, use the IEX snapshot gap scan. **Partly answered: D-024** (the 09:00 scan uses snapshots either way); doctor's `data.movers` check records availability once keys exist. **Answered by doctor on 2026-10-10: available** (`data.movers` PASS; the screener returned 10 gainers).
