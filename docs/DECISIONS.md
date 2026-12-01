@@ -3673,6 +3673,77 @@ Append-only. Each entry records context, the decision, its consequences, and sou
 - **The human's call, the same day:** Phase 7 starts only after Phase 6's "Done when": the 5 unattended sessions and the human reading the RUNBOOK. Until then the code doesn't change.
 - **Records:** PLAN STATUS; HANDOFF.
 
+## D-090 — The first unattended morning: a timer-woken PC slept again before run-day started; the unattended sleep timeout is now 30 minutes; 2026-11-30 counts
+- **Date:** 2026-11-30 · **Status:** Accepted. The human set the timeout and decided the day counts.
+- **Sources:** the System event log, `schtasks /Query`, the run-day log and the journal, all read during the session.
+- **What happened:**
+
+  | ET | What happened |
+  |---|---|
+  | 00:57:35 | The PC was put to sleep ("Application API") |
+  | 08:28:10 | The ACPI wake alarm, run-day's 08:25 wake timer, woke it. run-day didn't start |
+  | 08:30:27 | Windows put it back to sleep ("System Idle"). The hidden "System unattended sleep timeout" was 120 s on AC |
+  | 08:35:32 | A wake Windows logs as "Power Button", its session-transition reason "Unknown". The human didn't touch the PC, and the cause is unknown |
+  | 08:41:31 | Task Scheduler started run-day: the missed 08:25 start, caught up 6 minutes after the wake as on 11-28 (D-088) |
+
+  - **The rest of the morning was on time:** BOOT at 08:41:34, PREMARKET at 08:42:04, the 09:00 scan (40 candidates), and the premarket call at 09:05 (52 s, `success`). The watchdog ran from 09:25 with the verdict `ok`.
+  - **On 11-27 the same kind of wake** (08:27:10) started run-day within a second (D-087). Why it didn't today is unknown, because Task Scheduler's history log is off.
+  - **Without the 08:35 wake:** the next timer wake would have been the watchdog's at 09:25, with the same 2-minute race. That means a late start at best, and at worst a P2 `engine_down` and a hand-run day.
+- **"Power Button" on this PC** is the wake source Windows logs for every wake that isn't a timer, keyboard and mouse included. 2026-11-28's 15:44 wake was the human at the keyboard (reason `InputHid`) and carries it. So D-087's "the power button woke it" and D-088's "woken by the power button" mean only "not by a timer".
+- **The fix** (the human, 2026-11-30, about 09:30): the unattended sleep timeout on AC is now 1800 s.
+  - The commands were `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 1800`, then `powercfg /setactive SCHEME_CURRENT`. The value read back as `0x00000708`.
+  - A timer wake now stays up for 30 minutes, long enough for a caught-up start (6 to 10 minutes) before the 09:00 scan. Once run-day runs, its keep-awake holds the PC.
+  - The human keeps using Sleep at night. RUNBOOK §8 says how.
+- **The day counts** (the human's call).
+  - The unattended rule (D-081) sees one BOOT, the `scheduled` note and no `human` row. If the day reaches DONE with both books' stats, the Operations table shows it as unattended.
+  - It started 16 minutes late, before the 09:00 scan, and no human touched the PC. 2026-11-30 is session 1 of 5.
+- **No code changed;** nothing changes while the 5 sessions run (D-089). Candidates for after Phase 6:
+  - doctor's `machine.sleep` could check the unattended sleep timeout;
+  - the unattended rule could flag a start long after 08:25.
+- **Records:** RUNBOOK §8; HANDOFF.
+
+## D-091 — Session 1 (2026-11-30) ran clean with no trades: Alpaca's paper account left five marketable entries unfilled; Book A's losing streak ended
+- **Date:** 2026-11-30 · **Status:** Observed. Nothing changes while the 5 sessions run (D-089).
+- **Sources:**
+  - the journal and the engine log;
+  - the day's recorded IEX stream, `runtime/recordings/2026-11-30/stream.jsonl.gz`;
+  - Alpaca's paper trading page, https://docs.alpaca.markets/us/docs/paper-trading.md (updated 2026-07-07).
+- **The session counts as 1 of 5.**
+  - run-day reached DONE at 16:30:00 and exited 0, after its late start (D-090).
+  - It had one BOOT, the `scheduled` note, no `human` row (none on the weekend either), no halt, and both books' stats.
+  - The only incident is the expected P3 `llm_fingerprint_changed` (D-089).
+  - All three Claude calls succeeded, and the watchdog's 400 runs all said `ok`.
+  - The backup was written at 16:30, and retention had nothing to delete.
+- **No trades.** Of 20 candidates, 6 were armed and 5 triggered.
+  - FLUT and SMMT ran past their max chase price, so both books logged `chased`. KNTK never triggered.
+  - Both books took TRGP, GRNY and SPEM.
+    - Alpaca accepted the six OTOs 5.6–11.5 s after the submit.
+    - Each was cancelled unfilled 10 s after acceptance (S§3.3's `entry_timeout`), logged as `entry_unfilled`.
+- **Five of the six were marketable while they worked.** Between acceptance and the cancel, IEX's own ask was at or under the limit. The NBBO's ask is never above IEX's.
+
+  | Order | Limit | IEX quotes with ask ≤ limit | Lowest IEX ask |
+  |---|---|---|---|
+  | SPEM, A and B | 48.00 | all 583 | 47.93 |
+  | GRNY, A and B | 24.79 | 81 of about 270 | 24.79 |
+  | TRGP, A | 291.07 | 2 of 6 | 290.91 |
+  | TRGP, B | 290.79 | 0 of 6 | 304.26; the NBBO's ask is unknown |
+
+  - Alpaca's page says paper orders are "matched against the best available current market price (NBBO)" and "filled only when they become marketable".
+  - Beyond that, it mentions only random partial fills 10% of the time, and "Orders may not be filled" with no cause given.
+  - Nothing there explains SPEM staying marketable and unfilled for 14.6 s, from acceptance at 09:36:17.6 until the cancel took effect at 09:36:32.3.
+- **A first.** In every earlier recording, an entry that was marketable on IEX filled within about 2 s of acceptance: FIGS, BWA, FAST, FNDA ×2 and COLD ×2.
+  - That includes 11-20's slow acceptance at the open (D-072).
+  - 11-25's WDAY isn't a case: IEX's ask reached its limit only after the cancel was sent.
+- **What it means:**
+  - Missed fills like these leave paper with fewer trades than live would have, and a different P&L.
+  - Both books sent the same orders within seconds, so the comparison of A with B stays fair.
+  - The shadow outcomes still record every signal: TRGP −1.01R (stopped in its first minute), GRNY −1.10R and SPEM +0.33R.
+- **Book A's losing streak ended at 4.** A session without trades ends it (D-048), so `consecutive_losing_days` is 0. The breaker needs 5 losing sessions in a row, and only 4 remain this week.
+- **The clock:** Alpaca's clock read 0.53–0.74 s ahead of the PC's (R§9 allows 2 s). Windows' time service synced at 17:35.
+- **For after Phase 6 (the human decides):**
+  - If it recurs, journal whether IEX's ask was at or under the limit when the timeout fired, so the weekly report can count paper's missed fills.
+  - Changing S§3.3's timeout would be a strategy change, and so a new epoch.
+
 ## Open questions to resolve during the build (record answers as new entries)
 
 - **Q1 (P1.2):** Is Alpaca's `movers` (top market movers) endpoint available on the free plan? If not, use the IEX snapshot gap scan. **Partly answered: D-024** (the 09:00 scan uses snapshots either way); doctor's `data.movers` check records availability once keys exist. **Answered by doctor on 2026-10-10: available** (`data.movers` PASS; the screener returned 10 gainers).

@@ -385,10 +385,14 @@ Do this when `runtime\trader.db` is damaged: `uv run trader doctor`'s `journal` 
 - **The clock:** keep the Windows Time service on automatic (§6.5).
 - **Sleep:**
   - **The rule:** on AC power, never sleep, or allow wake timers so that the 08:25 task can wake the PC. run-day keeps the PC awake while it runs.
-  - **Putting it to sleep yourself** (Start → Power → Sleep) is fine overnight: the 08:25 task's wake timer wakes the PC and starts run-day. On 2026-11-27 it woke at 08:27.
+  - **Putting it to sleep yourself** (Start → Power → Sleep) is fine overnight, once the unattended sleep timeout below is 30 minutes. The 08:25 task's wake timer wakes the PC and starts run-day. On 2026-11-27 it woke at 08:27, and run-day started at once.
     - Never put it to sleep from 08:25 until run-day exits. While it sleeps, neither the engine nor the watchdog runs, and only the stop legs at Alpaca protect the positions.
     - run-day's keep-awake only stops the idle timer, not a sleep you ask for.
     - The watchdog's every-minute runs don't wake the PC, and its window counts only time awake. After a sleep in the window, its runs carry on past 16:05 for as long as the PC slept, and each exits at once (D-088).
+  - **The unattended sleep timeout:** after a timer wake with no keyboard or mouse, Windows sleeps again after this timeout. It defaults to 2 minutes.
+    - On 2026-11-30 the PC woke at 08:28, but run-day hadn't started by 08:30, so Windows put it back to sleep. An unexplained wake at 08:35 let run-day start at 08:41 (D-090).
+    - It has been 30 minutes since 2026-11-30. To set it again, in PowerShell (as administrator if refused): `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 1800`, then `powercfg /setactive SCHEME_CURRENT`.
+    - To check it: `powercfg /qh SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0` shows `Current AC Power Setting Index: 0x00000708`.
   - **The Saturday job doesn't wake the PC.** If the PC sleeps through 10:00, the job runs a few minutes after you next wake it. On 2026-11-28 it ran at 15:50, 6 minutes after the wake. If the PC sleeps all weekend, it runs beside Monday's run-day, which is harmless.
   - **Wake timers:** Control Panel → Power Options → Change plan settings → Change advanced power settings → Sleep → Allow wake timers → Plugged in: Enable.
   - **The check:** `uv run trader doctor`'s `machine.sleep` line must PASS.

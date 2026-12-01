@@ -290,7 +290,14 @@
     - **Run no `halt`, `flatten`, `resume`, `smoke paper` or `run-day` by hand,** even after the close. Each writes a `human` row for the day it runs, and that session stops counting. One run on a weekend counts against Monday.
     - **Windows Update's active hours** are 08:00–17:00, set by hand on 2026-11-27 and read back as 8 and 17. Leave them on *Manually* (RUNBOOK §8).
     - **Don't put the PC to sleep** from 08:25 until run-day exits.
-    - **Book A's losing streak is 4;** RISK §5's breaker is 5. One more session in which Book A trades and loses halts it until you resume it, and that resume restarts the count.
+    - **Book A's losing streak is 0** since 2026-11-30, a session in which it made no trades (D-048, D-091). RISK §5's breaker needs 5 losing sessions in a row, so it can't trip this week.
+    - **Sleep at night is fine** now that Windows' unattended sleep timeout is 30 minutes (set 2026-11-30, D-090). Never sleep the PC from 08:25 until run-day exits.
+  - **Session 1, Monday 2026-11-30 (D-090):**
+    - the wake timer woke the PC at 08:28, but it slept again at 08:30, before run-day started;
+    - an unexplained wake at 08:35 let run-day start at 08:41, before the 09:00 scan;
+    - you didn't touch the PC, and the day counts (your call);
+    - it reached DONE at 16:30 with no P1 or P2, so it is session 1 of 5 (D-091);
+    - no trades: Alpaca's paper account left five marketable entries unfilled for their 10 s, a first (D-091).
 - **New since G3, for the G4b runbook** (kept for reference):
   - **Book B's milestones** (D-069):
     - `book B ready` at boot, and `news started`;
