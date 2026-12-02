@@ -11,9 +11,23 @@
   1, which no exception handler would see. It is journaled once per job per day as a P2
   ``scheduled_job_failed`` naming the log and its last error line, redacted, and pushed at once
   unless an engine is running to pump it.
-- **run-day:** a session already DONE, or another engine holding the lock, is a quiet skip. A
-  failure before BOOT is retried every 2 minutes until 09:20 ET. After BOOT it isn't: a crashed
-  engine is not restarted automatically.
+- **run-day** reads today's state before it starts the day, and again after a failure. A
+  session already DONE, or another engine holding the lock, is a quiet skip. A failure before
+  BOOT is retried every 2 minutes until 09:20 ET. After BOOT it isn't: a crashed engine is not
+  restarted automatically (RUNBOOK §6.6).
+- **Backup starts** (D-092): Task Scheduler starts run-day again at 08:35-09:15, in case the
+  08:25 start was missed. While run-day runs, Task Scheduler ignores those starts itself (one
+  instance at a time). Past that, a start that finds the day DONE or running stands down
+  quietly, and one that finds it booted with no engine running stands down with the P2: the
+  engine died, and only a human restarts it. A state that can't be read starts the day anyway.
+- **Catch-ups** (D-093): Task Scheduler runs a start it missed (the PC was off, or asleep with
+  no wake) at its next chance, which can be a Saturday or the small hours. A run-day start on a
+  weekend, or before 07:30 ET, stands down quietly before it reads anything: run then, a session
+  would boot hours early and meet the task's 10-hour limit before DONE, and a weekend start's
+  failure would count against Monday's session.
+- **The network** (D-093): right after a timer wake it takes a few seconds to come back, and
+  run-day's first call (the calendar) gives up after about 4-10 s. Before each run-day start the
+  wrapper waits, up to 3 minutes, for the broker's host to answer, then starts whatever it found.
 """
 
 import asyncio
@@ -24,13 +38,15 @@ import sqlite3
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import time as clock_time
+from datetime import timedelta
 from pathlib import Path
 from subprocess import list2cmdline
 from typing import Literal
+from urllib.parse import urlsplit
 
 # Nothing that configures logging may be imported before the output is redirected (above).
 from trader.core.clock import Clock, RealClock, fmt_iso
@@ -39,9 +55,20 @@ LOGS = Path("runtime") / "logs" / "scheduled"
 FAILED = "scheduled_job_failed"
 RETRY_S = 120.0
 RETRY_UNTIL = clock_time(9, 20)  # ET: the brief's last attempt starts at 09:27
+NETWORK_WAIT_S = 180.0  # D-093: after a wake the network was back within 11 s on every resume
+NETWORK_POLL_S = 2.0
+CONNECT_TIMEOUT_S = 3.0
 TAIL_CHARS = 300
 DayState = Literal["done", "locked", "booted", "not_booted"]
 Invoke = Callable[[list[str]], int]
+STAND_DOWN: Mapping[DayState, str] = {  # quiet: nothing is wrong
+    "done": "run-day: this session already ran to the end; nothing to do",
+    "locked": "run-day: another run-day is running; this one stands down",
+}
+BOOTED = (
+    "run-day: today's session already booted, but no engine is running: a crashed engine isn't "
+    "restarted automatically (RUNBOOK §6.6)"
+)
 
 
 def job_name(args: Sequence[str]) -> str:
@@ -77,24 +104,41 @@ class Scheduled:
     sleep: Callable[[float], None]
     alert: Callable[[str, int], None]  # (job, exit code): journaled once a day, pushed
     day_state: Callable[[], DayState]  # run-day only
+    stray: Callable[[], str | None]  # run-day only: why this start is a catch-up, or None
+    network_up: Callable[[], bool]  # run-day only: whether the broker's host answers
 
     @property
     def job(self) -> str:
         return job_name(self.args)
 
     def run(self) -> int:
+        if self.job == "run-day":  # the 08:25 start, a backup start (D-092), or a late one
+            why = self._stray()
+            if why is not None:
+                say(
+                    f"run-day: {why}: this start is Task Scheduler catching up one it missed, "
+                    "and it stands down (D-093)"
+                )
+                return 0
+            start = self._start_state()
+            if start is not None and start in STAND_DOWN:
+                say(STAND_DOWN[start])
+                return 0
+            if start == "booted":
+                say(BOOTED)
+                self.alert(self.job, 1)
+                return 1
         while True:
+            if self.job == "run-day":
+                self._await_network()
             code = self.invoke(["--root", str(self.root), *self.args])
             if code == 0:
                 return 0
             state: DayState | None = None
             if self.job == "run-day":
                 state = self.day_state()
-                if state == "done":
-                    say("run-day: this session already ran to the end; nothing to do")
-                    return 0
-                if state == "locked":
-                    say("run-day: another run-day is running; this one stands down")
+                if state in STAND_DOWN:
+                    say(STAND_DOWN[state])
                     return 0
             self.alert(self.job, code)
             if state == "not_booted" and self.clock.now().time() < RETRY_UNTIL:
@@ -102,6 +146,51 @@ class Scheduled:
                 self.sleep(RETRY_S)
                 continue
             return code
+
+    def _stray(self) -> str | None:
+        """Why this start is a catch-up; None (start) when that can't be told."""
+        try:
+            return self.stray()
+        except Exception:
+            say("run-day: couldn't tell whether this start is a catch-up; starting", err=True)
+            traceback.print_exc()
+            return None
+
+    def _start_state(self) -> DayState | None:
+        """Today's state before starting; None (start anyway) when it can't be read."""
+        try:
+            return self.day_state()
+        except Exception:
+            say("run-day: today's state couldn't be read; starting anyway", err=True)
+            traceback.print_exc()
+            return None
+
+    def _await_network(self) -> None:
+        """Wait up to NETWORK_WAIT_S for the broker's host to answer (D-093), then go on either
+        way: run-day itself says what's wrong. A failure before BOOT is retried, but it costs the
+        session its unattended count, so a start right at a timer wake shouldn't race the
+        network back."""
+        if self._probe():
+            return
+        say(f"run-day: the broker's host doesn't answer yet; waiting up to {NETWORK_WAIT_S:.0f} s")
+        deadline = self.clock.now() + timedelta(seconds=NETWORK_WAIT_S)
+        for _ in range(int(NETWORK_WAIT_S / NETWORK_POLL_S)):  # bounded if the clock stalls
+            if self.clock.now() >= deadline:
+                break
+            self.sleep(NETWORK_POLL_S)
+            if self._probe():
+                say("run-day: the broker's host answers; starting")
+                return
+        say("run-day: the broker's host still doesn't answer; starting anyway")
+
+    def _probe(self) -> bool:
+        """The wait is a courtesy: a probe that breaks never holds the start back."""
+        try:
+            return self.network_up()
+        except Exception:
+            say("run-day: the network probe failed; starting", err=True)
+            traceback.print_exc()
+            return True
 
 
 def invoke_cli(args: list[str]) -> int:
@@ -171,11 +260,44 @@ def day_state(root: Path, clock: Clock) -> DayState:
         return "done"
     lock = RunLock(db.parent / LOCK_NAME)
     try:
-        lock.acquire()  # only after our own run-day failed: no engine of ours is starting
+        lock.acquire()  # before our run-day starts, or after it failed: none of ours holds it
     except RunLockError:
         return "locked"
     lock.release()
     return "booted" if booted else "not_booted"
+
+
+def stray_start(root: Path, clock: Clock) -> str | None:
+    """Why a run-day start now can only be Task Scheduler catching up one it missed, or None
+    (D-093): a weekend, or earlier than ``catch_up_before`` (07:30 ET). Raises when the settings
+    can't be read (the wrapper then starts: run-day says what's wrong)."""
+    now = clock.now()
+    if now.weekday() >= 5:  # Monday is 0
+        return f"it's {now:%A}"
+    from trader.config import load_config
+    from trader.ops.scheduler import catch_up_before, run_day_start
+
+    settings = load_config(root).settings
+    if now.time() < catch_up_before(settings):
+        return f"it's {now:%H:%M} ET, and today's starts begin at {run_day_start(settings):%H:%M}"
+    return None
+
+
+def broker_reachable() -> bool:
+    """Whether a connection to the broker's API host opens (its name resolves, then TCP), closed
+    at once. run-day's first call, the calendar, goes there."""
+    import socket
+
+    from trader.data.alpaca_rest import TRADING_PAPER_URL
+
+    url = urlsplit(TRADING_PAPER_URL)
+    try:
+        with socket.create_connection(
+            (url.hostname or "", url.port or 443), timeout=CONNECT_TIMEOUT_S
+        ):
+            return True
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------- the alert
@@ -328,6 +450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sleep=time.sleep,
                 alert=JournalAlert(root, clock, log),
                 day_state=lambda: day_state(root, clock),
+                stray=lambda: stray_start(root, clock),
+                network_up=broker_reachable,
             ).run()
         except BaseException:  # the wrapper itself must never die without a word
             traceback.print_exc()

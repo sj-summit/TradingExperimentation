@@ -232,7 +232,11 @@ Stop live trading and return to paper if either happens:
 - **Calendar.** Holidays and early closes come from the Alpaca calendar (cached). DST is handled by `zoneinfo`. Test the March/November transition days and the day after Thanksgiving.
 - **Machine.** It must not sleep from 08:15 to 16:45 ET on weekdays.
   - `run-day` keeps the PC awake for its whole run, with `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`; the display may still sleep (D-081).
-  - `doctor`'s `machine.sleep` reads the active power scheme's AC standby timeout and wake timers. It passes if the PC never sleeps on AC power, or if wake timers are on so the 08:25 task wakes it. It warns otherwise, and when the settings can't be read.
+  - Before 08:25 the PC may be asleep, by its idle timer or because someone chose Sleep. So run-day's task starts at 08:25 and, while the day hasn't started, again every 10 minutes through 09:15. Each start can wake the PC (D-092).
+  - A start right at a wake waits about 3 minutes at most for the network. A start Task Scheduler catches up on a weekend or before 07:30 stands down (D-093).
+  - `doctor`'s `machine.sleep` reads the active power scheme's AC standby timeout, wake timers and unattended sleep timeout (how long a PC a timer woke stays up).
+    - **It passes** when wake timers are on and a timer-woken PC stays up at least 15 minutes, past run-day's next start.
+    - **It warns otherwise,** even for a PC that never sleeps by itself, and when a setting can't be read (D-092).
 - **Disk** (D-084). Under 2 GiB free, `doctor` warns, and a paper run-day raises a P2 `disk_low` before the engine starts, once a day: a full disk stops the journal, the recordings and the backup. After each finished paper day, retention deletes logs, and simulated and replayed days, older than `retention_days`, and recordings and LLM artifacts only once they are that old *and* from before the current epoch. What won't go is a P3 `retention_failed`.
 - **Backups** (D-084). After DONE the engine takes a checked, self-contained copy of the journal and keeps `db_backups_keep` of them. With `storage.backup_copy_dir` set, a local folder off this disk (OneDrive, USB) gets a copy too. A failed backup or copy is a P2 `backup_failed`, which run-day pushes before it exits; the earlier backups stay.
 - **Outages.** If Alpaca, the network, or Anthropic is down:

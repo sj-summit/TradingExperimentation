@@ -1,7 +1,11 @@
 """Windows Task Scheduler entries (P6.1a; the Phase 6 plan's decisions 1-4; DECISIONS D-080).
 
 - **The jobs** (A§1), in ET:
-  - ``run-day`` five minutes before ``schedule.boot`` (08:25) on weekdays;
+  - ``run-day`` five minutes before ``schedule.boot`` (08:25) on weekdays, and again every 10
+    minutes through 09:15 (D-092). Each start is a trigger of its own, so each can wake the PC:
+    on 2026-12-01 a wake timer woke it at 08:28, after the 08:25 start had passed, and Task
+    Scheduler never started the missed run, though the PC stayed up. A trigger that comes while
+    run-day runs is ignored (IgnoreNew), and the wrapper stands down once the day has booted;
   - ``watchdog`` every minute from five minutes before the regular open to five after the close
     (09:25-16:05) on weekdays: RISK.md §6, every minute by the human's decision of 2026-11-23;
   - ``weekly-job`` on Saturdays at 10:00;
@@ -46,6 +50,9 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
 SATURDAY = ("Saturday",)
 NAMES = ("run-day", "watchdog", "weekly-job", "universe", "probe")  # every task we may create
 RUN_DAY_LEAD = timedelta(minutes=5)  # A§3: the process starts at 08:25, boot is at 08:30
+RUN_DAY_BACKUP_EVERY = timedelta(minutes=10)  # D-092: run-day's backup starts...
+RUN_DAY_BACKUPS = 5  # ...08:35 to 09:15, before the wrapper's last retry (09:20)
+CATCH_UP_LEAD = timedelta(minutes=55)  # D-093: a run-day start before 07:30 is a catch-up
 WATCHDOG_MARGIN = timedelta(minutes=5)  # RISK.md §6: 09:25 to 16:05
 WATCHDOG_EVERY = timedelta(minutes=1)
 PRIORITY_NORMAL = 4  # 4-6 are NORMAL_PRIORITY_CLASS; Task Scheduler's default, 7, is below normal
@@ -91,10 +98,15 @@ class TaskEntry:
     wake: bool
     every: timedelta | None = None  # repeated this often...
     until: time | None = None  # ...through this time (ET), inclusive
+    backups: tuple[time, ...] = ()  # more starts (ET) on the same days, a trigger each (D-092)
 
     @property
     def path(self) -> str:
         return FOLDER + self.name
+
+    @property
+    def starts(self) -> tuple[time, ...]:
+        return (self.at, *self.backups)
 
     @property
     def span(self) -> timedelta | None:
@@ -104,18 +116,34 @@ class TaskEntry:
         return datetime.combine(day, self.until) - datetime.combine(day, self.at)
 
 
+def run_day_start(settings: Settings) -> time:
+    """run-day's first start each weekday, ET: five minutes before boot (A§3's 08:25)."""
+    return _shifted(settings.schedule.boot, -RUN_DAY_LEAD)
+
+
+def catch_up_before(settings: Settings) -> time:
+    """A run-day start earlier than this (ET, 07:30) can only be Task Scheduler catching up a
+    start it missed, and stands down (D-093). It leaves the session room inside the task's
+    10-hour limit: a start at 07:30 still exits after the 16:30 report with an hour to spare."""
+    return _shifted(run_day_start(settings), -CATCH_UP_LEAD)
+
+
 def entries(settings: Settings, *, with_universe: bool = False) -> tuple[TaskEntry, ...]:
     """The scheduled jobs, in ET."""
+    start = run_day_start(settings)
     jobs = [
         TaskEntry(
             name="run-day",
             description="The trading day, from boot to the report (trader run-day).",
             days=WEEKDAYS,
-            at=_shifted(settings.schedule.boot, -RUN_DAY_LEAD),
+            at=start,
             command=("run-day", "--books", "A,B", "--scheduled"),
             time_limit=timedelta(hours=10),
             priority=PRIORITY_NORMAL,
             wake=True,
+            backups=tuple(
+                _shifted(start, RUN_DAY_BACKUP_EVERY * n) for n in range(1, RUN_DAY_BACKUPS + 1)
+            ),
         ),
         TaskEntry(
             name="watchdog",
@@ -289,9 +317,9 @@ def task_xml(entry: TaskEntry, target: Target, *, shift: timedelta, first_day: d
 
 
 def _triggers(entry: TaskEntry, *, shift: timedelta, first_day: date) -> list[str]:
+    """A CalendarTrigger per start: the first with the entry's repetition, if any."""
     if not entry.days:
         return ["  <Triggers />"]
-    start = f"{first_day.isoformat()}T{local_time(entry.at, shift):%H:%M:%S}"
     repetition: list[str] = []
     if entry.every is not None and entry.span is not None:
         repetition = [
@@ -301,21 +329,23 @@ def _triggers(entry: TaskEntry, *, shift: timedelta, first_day: date) -> list[st
             "        <StopAtDurationEnd>false</StopAtDurationEnd>",
             "      </Repetition>",
         ]
-    return [
-        "  <Triggers>",
-        "    <CalendarTrigger>",
-        *repetition,
-        f"      <StartBoundary>{start}</StartBoundary>",
-        "      <Enabled>true</Enabled>",
-        "      <ScheduleByWeek>",
-        "        <DaysOfWeek>",
-        *(f"          <{day} />" for day in entry.days),
-        "        </DaysOfWeek>",
-        "        <WeeksInterval>1</WeeksInterval>",
-        "      </ScheduleByWeek>",
-        "    </CalendarTrigger>",
-        "  </Triggers>",
-    ]
+    lines = ["  <Triggers>"]
+    for index, at in enumerate(entry.starts):
+        start = f"{first_day.isoformat()}T{local_time(at, shift):%H:%M:%S}"
+        lines += [
+            "    <CalendarTrigger>",
+            *(repetition if index == 0 else []),
+            f"      <StartBoundary>{start}</StartBoundary>",
+            "      <Enabled>true</Enabled>",
+            "      <ScheduleByWeek>",
+            "        <DaysOfWeek>",
+            *(f"          <{day} />" for day in entry.days),
+            "        </DaysOfWeek>",
+            "        <WeeksInterval>1</WeeksInterval>",
+            "      </ScheduleByWeek>",
+            "    </CalendarTrigger>",
+        ]
+    return [*lines, "  </Triggers>"]
 
 
 def write_xml(xml: str, path: Path) -> None:
@@ -326,7 +356,8 @@ def write_xml(xml: str, path: Path) -> None:
 
 def fingerprint(xml: str) -> dict[str, str]:
     """What decides how a task runs, for comparing ours with the one installed. Elements Task
-    Scheduler leaves out read as its defaults; the trigger's date (the install day) is left out."""
+    Scheduler leaves out read as its defaults; the triggers' date (the install day) is left out.
+    ``time`` lists every trigger's start; ``days`` each different set of days, in order."""
     text = re.sub(r"^\s*<\?xml[^>]*\?>", "", xml.strip())
     root = ElementTree.fromstring(text)
     ns = {"t": NAMESPACE}
@@ -336,8 +367,11 @@ def fingerprint(xml: str) -> dict[str, str]:
         return default if node is None or node.text is None else node.text.strip()
 
     trigger = "t:Triggers/t:CalendarTrigger"
-    days = root.find(f"{trigger}/t:ScheduleByWeek/t:DaysOfWeek", ns)
-    start = find(f"{trigger}/t:StartBoundary")
+    starts = [(node.text or "").strip() for node in root.findall(f"{trigger}/t:StartBoundary", ns)]
+    days = [
+        ",".join(child.tag.rsplit("}", 1)[-1] for child in node)
+        for node in root.findall(f"{trigger}/t:ScheduleByWeek/t:DaysOfWeek", ns)
+    ]
     on_batteries = (
         find("t:Settings/t:DisallowStartIfOnBatteries", "true")
         + "/"
@@ -347,8 +381,8 @@ def fingerprint(xml: str) -> dict[str, str]:
         "command": find("t:Actions/t:Exec/t:Command"),
         "arguments": find("t:Actions/t:Exec/t:Arguments"),
         "working_directory": find("t:Actions/t:Exec/t:WorkingDirectory"),
-        "time": start[11:19] if len(start) >= 19 else start,
-        "days": "" if days is None else ",".join(child.tag.rsplit("}", 1)[-1] for child in days),
+        "time": ",".join(start[11:19] if len(start) >= 19 else start for start in starts),
+        "days": ";".join(dict.fromkeys(days)),
         "every": find(f"{trigger}/t:Repetition/t:Interval"),
         "for": find(f"{trigger}/t:Repetition/t:Duration"),
         "logon": find("t:Principals/t:Principal/t:LogonType"),

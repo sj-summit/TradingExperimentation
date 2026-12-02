@@ -286,18 +286,35 @@
   - **The first weekly job, 2026-11-28,** ran at 15:50, 6 minutes after you woke the PC. The job doesn't wake it (D-088).
     - `weekly-2026-48` shows no unattended sessions, as expected: 11-23 and 11-24 came before the schedule, 11-25 had the smoke, and 11-27 the drill's restart.
     - Follow-up issue 11 is the drill's P1.
-  - **Next: 5 consecutive unattended A+B sessions, from Monday 2026-11-30,** shown in the weekly report's Operations table and by `schedule show`. And you read the RUNBOOK. Phase 7 starts only after both (your call, 2026-11-28), and no code changes while the sessions run. To keep each session unattended:
+  - **Done 2026-12-01 at 19:43: the schedule is reinstalled (P6.5, D-092, D-093).** `schedule show` reads all three tasks "installed, as shown", and run-day's six starts are dated 2026-12-02. Install's first starts are the next day's, so an install after midnight would have started nothing on 12-02. The steps, kept for a later reinstall:
+    - Run `uv run trader schedule install` and type INSTALL.
+    - Then run `uv run trader schedule show`: run-day should read "installed, as shown", with the starts 08:25, 08:35, 08:45, 08:55, 09:05 and 09:15.
+    - Then check the dates (RUNBOOK §9.1): `(Get-ScheduledTask -TaskPath '\ai-day-trader\' -TaskName run-day).Triggers.StartBoundary` lists 2026-12-02 at each of those times.
+  - **D-093's audit and its rules for the sessions** (RUNBOOK §2, §6.3, §8):
+    - **Sleep:** hide it from the power menu until 12-08's session is DONE, set the power button to turn off the display, and don't shut down on a night before a session.
+    - **No stepping in, evenings and weekends included.**
+    - **Claude:** no heavy use on session days before 16:30. The bot's calls share your subscription.
+    - **The wrapper's two new rules:** a catch-up start (on a weekend, or before 07:30) stands down, and a start at a wake waits for the network.
+  - **Next: 5 consecutive unattended A+B sessions, from Wednesday 2026-12-02,** shown in the weekly report's Operations table and by `schedule show`. 2026-12-01 had no run, which broke the count begun 11-30 (D-092). And you read the RUNBOOK. Phase 7 starts only after both (your call, 2026-11-28), and no code changes while the sessions run. To keep each session unattended:
     - **Run no `halt`, `flatten`, `resume`, `smoke paper` or `run-day` by hand,** even after the close. Each writes a `human` row for the day it runs, and that session stops counting. One run on a weekend counts against Monday.
     - **Windows Update's active hours** are 08:00–17:00, set by hand on 2026-11-27 and read back as 8 and 17. Leave them on *Manually* (RUNBOOK §8).
     - **Don't put the PC to sleep** from 08:25 until run-day exits.
     - **Book A's losing streak is 0** since 2026-11-30, a session in which it made no trades (D-048, D-091). RISK §5's breaker needs 5 losing sessions in a row, so it can't trip this week.
-    - **Sleep at night is fine** now that Windows' unattended sleep timeout is 30 minutes (set 2026-11-30, D-090). Never sleep the PC from 08:25 until run-day exits.
-  - **Session 1, Monday 2026-11-30 (D-090):**
+    - **Sleep at night is fine.**
+      - Windows' unattended sleep timeout is 30 minutes (set 2026-11-30, D-090).
+      - run-day's backup starts catch a missed 08:25 start (D-092).
+      - Never sleep the PC from 08:25 until run-day exits.
+  - **Monday 2026-11-30, the first counted session (D-090):**
     - the wake timer woke the PC at 08:28, but it slept again at 08:30, before run-day started;
     - an unexplained wake at 08:35 let run-day start at 08:41, before the 09:00 scan;
-    - you didn't touch the PC, and the day counts (your call);
-    - it reached DONE at 16:30 with no P1 or P2, so it is session 1 of 5 (D-091);
+    - you didn't touch the PC, and the day counted (your call);
+    - it reached DONE at 16:30 with no P1 or P2 (D-091);
     - no trades: Alpaca's paper account left five marketable entries unfilled for their 10 s, a first (D-091).
+  - **Tuesday 2026-12-01 had no run (D-092),** so the count restarts on 12-02.
+    - The Start menu put the PC to sleep at 01:02.
+    - The wake timer woke it at 08:28, after the 08:25 start had passed, and Task Scheduler never started run-day, though the PC stayed up.
+    - The watchdog's 09:25 run pushed the P2 `engine_down`.
+    - The fix, P6.5: backup starts at 08:35–09:15, and doctor's check of the unattended sleep timeout. Task Scheduler's history is now on.
 - **New since G3, for the G4b runbook** (kept for reference):
   - **Book B's milestones** (D-069):
     - `book B ready` at boot, and `news started`;
@@ -324,7 +341,7 @@
   - **`--dry-run` prints the ledger's E before the fees are booked,** so it can differ by a few cents from the E boot uses.
   - **A size skip reads `capacity_positions` or `capacity_entries`** when R-006 or R-007 also binds (D-056), where it used to read `insufficient_settled_cash`.
 
-To resume: read this block, the STATUS block in `docs/PLAN.md`, `CLAUDE.md`, `docs/RUNBOOK.md`, D-080 to D-087, and PLAN's Phase 6. The G4b runbook below is done (D-072); keep it for the next supervised session. The G4a runbook after it is done (D-067); keep it for rerunning the smoke test after a Claude Code update. The G3 runbook further down served both of its runs. Everything below the line further down is the older G2 handoff, kept for its environment notes and the Phase 2 code map.
+To resume: read this block, the STATUS block in `docs/PLAN.md`, `CLAUDE.md`, `docs/RUNBOOK.md`, D-080 to D-093, and PLAN's Phase 6. The G4b runbook below is done (D-072); keep it for the next supervised session. The G4a runbook after it is done (D-067); keep it for rerunning the smoke test after a Claude Code update. The G3 runbook further down served both of its runs. Everything below the line further down is the older G2 handoff, kept for its environment notes and the Phase 2 code map.
 
 ## 🛑 G4b: the supervised A+B paper session (the human)
 

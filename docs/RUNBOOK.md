@@ -18,7 +18,7 @@ This runbook is for whoever operates the bot. It covers the daily check, what ea
 
 | When | What | Task |
 |---|---|---|
-| Mon–Fri 08:25 | `run-day --books A,B`, the whole session (A§3), then exit at about 16:35. See the list below. | `\ai-day-trader\run-day` |
+| Mon–Fri 08:25, and if the day hasn't started, 08:35, 08:45, 08:55, 09:05 and 09:15 (§6.7) | `run-day --books A,B`, the whole session (A§3), then exit at about 16:35. See the list below. | `\ai-day-trader\run-day` |
 | Mon–Fri, every minute 09:25–16:05 | `watchdog`. It flattens the books of an engine that stopped beating, and any shares no stop covers (RISK §6). | `\ai-day-trader\watchdog` |
 | Sat 10:00 | `weekly-job`: `lessons evaluate --promote`, then `report weekly` | `\ai-day-trader\weekly-job` |
 | Mon–Fri 20:00, only if installed `--with-universe` | `universe build` | `\ai-day-trader\universe` |
@@ -80,6 +80,8 @@ This runbook is for whoever operates the bot. It covers the daily check, what ea
 - `uv run trader followups list`: the process issues and notes from Claude's reviews. Only you close them, with `uv run trader followups set`.
 
 **What counts as stepping in.** Reading never does: reports, `schedule show`, `doctor`, `backup`, `retention`. Each of these does: `trader halt`, `flatten`, `resume`, `smoke paper`, and a `run-day` you start yourself. That session then counts as attended (D-081).
+- **Which session it counts against:** the day you type it. In the evening, after DONE, that is the same day's session. On a weekend or holiday it is the next session's (D-093).
+- **While you're counting unattended sessions,** run none of them, evenings and weekends included. A book a breaker halted at the last session's EOD can be resumed the next day (that resume counts against the next session).
 
 ---
 
@@ -254,6 +256,8 @@ Alpaca posts outages at status.alpaca.markets.
 
 ### 6.3 Claude: the usage limit, the token, CLI updates
 - **A usage limit** shows as failed calls (P3) and then `llm_degraded` (P2). Book B stops entering for the day and is back at the next open.
+  - **The bot's calls share your Claude subscription,** and its limits, with your own Claude use. Heavy use (long agent runs, workflows) on a session day can use up the 5-hour limit before or during the session. The session still counts as unattended, but Book B's day is lost (D-093).
+  - **So on session days,** keep heavy Claude use until after 16:30.
 - **The token** lasts a year.
   - `uv run trader doctor`'s `claude.token` line warns from 30 days before it expires.
   - Once it has gone, `claude.auth` fails, and run-day keeps Book B off (`llm_unavailable`).
@@ -298,11 +302,24 @@ Alpaca posts outages at status.alpaca.markets.
 - **No automatic restart:** once run-day has booted, it is never restarted automatically.
 
 ### 6.7 A missed or failed run
-- **The PC was off or asleep at 08:25.** Task Scheduler starts run-day as soon as it can.
+- **The PC was asleep at 08:25.** The run-day task also starts at 08:35, 08:45, 08:55, 09:05 and 09:15, and each start can wake the PC (D-092).
+  - **Why:** on 2026-12-01 a timer woke the PC at 08:28, but Task Scheduler never started the 08:25 run it had missed, though the PC stayed up. A start that comes while the PC is awake starts on time.
+  - **While run-day runs,** Task Scheduler ignores the later starts.
+  - **A later start that finds the day over, or running,** does nothing.
+  - **One that finds the day booted but no engine running** raises a P2 `scheduled_job_failed`: the engine died. Nothing restarts it automatically (§6.6).
+  - **The wake can be late.** The wake alarm fires late by about 0.8% of the time asleep: about 3–4 minutes after a night's sleep, and up to about 30 minutes after a weekend asleep. So Monday's run-day may start at 08:55 or 09:05. Any start up to 09:15 is normal: act only on the 09:25 P2.
+  - **Right after a wake** the network takes a few seconds to come back. run-day's start waits about 3 minutes at most for Alpaca's host to answer. The scheduled log then shows "waiting up to 180 s" and "the broker's host answers" (D-093).
+- **A catch-up start stands down.** Task Scheduler runs a start it missed at its next chance, which may be after midnight or on a weekend. A run-day start before 07:30 ET or on a Saturday or Sunday logs "this start is Task Scheduler catching up one it missed, and it stands down", and exits. That is normal (D-093).
+- **No start worked,** and the 09:25 watchdog pushes a P2 `engine_down` ("is run-day running?"): start it yourself, `uv run trader run-day --books A,B`.
   - Started after 09:36:30, it arms nothing (P2 `late_start`).
   - It still does the EOD, the review and the report.
+  - A day you start by hand doesn't count as unattended.
+- **The PC was off at 08:25.** No start can wake it.
+  - **Turned on by 09:15,** the next start time starts run-day.
+  - **After that,** Task Scheduler may catch up the missed start a few minutes after the PC comes up, as it has after some wakes (D-088, D-090). If it doesn't, start run-day yourself.
+  - **A catch-up after 09:36:30** arms nothing (`late_start`), yet the day still counts as unattended. Judge such a day yourself (D-093).
 - **`scheduled_job_failed`.** The push names the log, `runtime\logs\scheduled\<job>-<date>.log`.
-  - A run-day that failed before BOOT is retried every 2 min until 09:20.
+  - A run-day that failed before BOOT is retried every 2 min until 09:20. The retry can still run the whole day, but the session no longer counts as unattended.
   - After that, fix the cause and start it yourself: `uv run trader run-day --books A,B`.
   - A session that finished (DONE) never runs twice.
 - **No summary push by 17:00.** Is run-day still running, and in what state? Read `runtime\heartbeat.json`, then the run-day log.
@@ -373,7 +390,8 @@ Do this when `runtime\trader.db` is damaged: `uv run trader doctor`'s `journal` 
 - **Change nothing on a trading day** from 08:25 until run-day exits at about 16:35, when `heartbeat.json`'s `state` reads DONE:
   - no edits under `src\`, `prompts\` or `config\`;
   - no `uv sync`;
-  - no `git pull` or `git checkout`.
+  - no `git pull` or `git checkout`;
+  - no `trader schedule install` or `uninstall`, from midnight: an install's first start is the next day, and re-registering the tasks mid-session ends that day's watchdog runs (D-093).
 
   **Why:** the engine and each watchdog run load their code from this folder. A replay also checks the source against the hash in each day's `boot.json`.
 - **Run one engine, and nothing else that trades or streams:**
@@ -384,18 +402,28 @@ Do this when `runtime\trader.db` is damaged: `uv run trader doctor`'s `journal` 
 - **Windows Update:** set active hours to 08:00–17:00 (Settings → Windows Update → Advanced options → Active hours, set manually). An update then restarts the PC outside them.
 - **The clock:** keep the Windows Time service on automatic (§6.5).
 - **Sleep:**
-  - **The rule:** on AC power, never sleep, or allow wake timers so that the 08:25 task can wake the PC. run-day keeps the PC awake while it runs.
-  - **Putting it to sleep yourself** (Start → Power → Sleep) is fine overnight, once the unattended sleep timeout below is 30 minutes. The 08:25 task's wake timer wakes the PC and starts run-day. On 2026-11-27 it woke at 08:27, and run-day started at once.
-    - Never put it to sleep from 08:25 until run-day exits. While it sleeps, neither the engine nor the watchdog runs, and only the stop legs at Alpaca protect the positions.
+  - **The rule:** on AC power, allow wake timers, and keep the unattended sleep timeout (set below) at 30 minutes, never under 15, even if the PC never sleeps by itself: anyone can still choose Sleep. run-day keeps the PC awake while it runs.
+  - **The safest setting: no Sleep at all** (D-093). With the idle timer off, a PC nobody puts to sleep is simply awake at 08:25, and run-day starts on time with no wake timer involved. Three settings do it, all elevated:
+    - **Hide Sleep from the power menu:** `reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings /v ShowSleepOption /t REG_DWORD /d 0 /f`. Start → Power then lists no Sleep; sign out and in if it still does. To undo it: `reg delete HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings /v ShowSleepOption /f`.
+    - **Set the power button to turn off the display, and the sleep button to do nothing:** `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 4`, then `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS SBUTTONACTION 0`, then `powercfg /setactive SCHEME_CURRENT`. To undo them, use 3 and 1 instead.
+    - **Then don't shut down on a night before a session:** a PC that's off can't be woken. If you find it off on a session morning, switch it on before 09:10. No sign-in is needed.
+    - **If you find it asleep during a session,** wake it at once, and don't start run-day by hand.
+  - **Putting it to sleep** (Start → Power → Sleep) is fine overnight.
+    - **How it wakes:** the run-day task's wake timer wakes the PC a few minutes after 08:25.
+    - **If run-day doesn't start then** (2026-11-30 and 2026-12-01), the next start, 10 minutes on, finds the PC still awake and starts it (§6.7, D-092).
+    - **Never put it to sleep from 08:25 until run-day exits.** While it sleeps, neither the engine nor the watchdog runs, and only the stop legs at Alpaca protect the positions.
+    - **Who put it to sleep:** Event Viewer → Windows Logs → System, Kernel-Power event 187, names the program that asked. `StartMenuExperienceHost.exe` is the Start menu.
     - run-day's keep-awake only stops the idle timer, not a sleep you ask for.
     - The watchdog's every-minute runs don't wake the PC, and its window counts only time awake. After a sleep in the window, its runs carry on past 16:05 for as long as the PC slept, and each exits at once (D-088).
   - **The unattended sleep timeout:** after a timer wake with no keyboard or mouse, Windows sleeps again after this timeout. It defaults to 2 minutes.
+    - **It must be at least 15 minutes,** so that a PC a timer woke is still up for run-day's next start. Doctor's `machine.sleep` warns under that (D-092).
     - On 2026-11-30 the PC woke at 08:28, but run-day hadn't started by 08:30, so Windows put it back to sleep. An unexplained wake at 08:35 let run-day start at 08:41 (D-090).
     - It has been 30 minutes since 2026-11-30. To set it again, in PowerShell (as administrator if refused): `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 1800`, then `powercfg /setactive SCHEME_CURRENT`.
     - To check it: `powercfg /qh SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0` shows `Current AC Power Setting Index: 0x00000708`.
   - **The Saturday job doesn't wake the PC.** If the PC sleeps through 10:00, the job runs a few minutes after you next wake it. On 2026-11-28 it ran at 15:50, 6 minutes after the wake. If the PC sleeps all weekend, it runs beside Monday's run-day, which is harmless.
   - **Wake timers:** Control Panel → Power Options → Change plan settings → Change advanced power settings → Sleep → Allow wake timers → Plugged in: Enable.
-  - **The check:** `uv run trader doctor`'s `machine.sleep` line must PASS.
+  - **The check:** `uv run trader doctor`'s `machine.sleep` line must PASS. It reads the idle timer, the wake timers and the unattended sleep timeout.
+  - **Task Scheduler's history** is on since 2026-12-01: Event Viewer → Applications and Services Logs → Microsoft → Windows → TaskScheduler → Operational. If a start is ever missed, it says why.
   - **Modern Standby:** this PC sleeps in S3. A PC whose `powercfg /a` lists "Standby (S0 Low Power Idle)" should simply never sleep on AC.
 - **Power and network:** keep the PC plugged in and on a stable connection. A laptop needs its lid open, or set to do nothing when closed.
 - **Don't move the repo:** the tasks hold the full path of this folder and of its `.venv`. If either moves, run `uv run trader schedule uninstall`, then `install` again (§9).
@@ -415,11 +443,14 @@ Do this when `runtime\trader.db` is damaged: `uv run trader doctor`'s `journal` 
 - **`uv run trader schedule install`** asks you to type `INSTALL`, then registers the tasks.
   - **It refuses** while notifications are off, outside a US time zone that keeps Eastern's DST, or without `.venv`.
   - **On "Access is denied",** run it again *elevated*.
+  - **Its first starts are the next day's,** counted from when you type `INSTALL`. So install the evening before, never after midnight on a session day (D-093).
+  - **`show` doesn't compare dates.** To check them, in PowerShell: `(Get-ScheduledTask -TaskPath '\ai-day-trader\' -TaskName run-day).Triggers.StartBoundary` lists the next session's date at 08:25, 08:35, 08:45, 08:55, 09:05 and 09:15. `Get-ScheduledTask -TaskPath '\ai-day-trader\' | Get-ScheduledTaskInfo | Select-Object TaskName, NextRunTime` shows each task's next run.
 - **`uv run trader schedule check`** proves the tasks work where they run.
   - **How:** a one-off task under the same account runs `trader doctor` and a test push. It prints that task's log, then deletes the task.
   - **The result:** it exits 1 on any FAIL.
   - **If its network checks fail** under S4U, reinstall with `--logon interactive` and check again. The tasks then run only while you're signed in.
-- **Reinstall after changing `schedule.boot`** in `config\settings.yaml`. The run-day task's time is set at install, and `show` then reports it as differing.
+- **Reinstall after changing `schedule.boot`** in `config\settings.yaml`. The run-day task's times are set at install, and `show` then reports it as differing.
+- **Reinstall after an update that changes the tasks,** such as D-092's backup starts. Until you do, `show` reports the task as "installed, but differs".
 
 ### 9.2 Pausing, and removing
 - **To skip a day or more,** disable the tasks.

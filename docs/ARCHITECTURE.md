@@ -8,6 +8,7 @@ How the system is built: process model, modules, interfaces, data contracts, DB 
 
 ```
 OS scheduler ──08:25──► trader run-day        (one asyncio process per trading day, exits ~16:35)
+             ──08:35–09:15, every 10m──► the same, until the day has started (D-092)
              ──every 1m 09:25–16:05──► trader watchdog   (independent; can flatten)
              ──Sat 10:00──► trader weekly-job (lessons evaluate --promote, then report weekly)
              ──20:00 Mon–Fri──► trader universe build   (optional; else at run-day's boot)
@@ -16,7 +17,16 @@ OS scheduler ──08:25──► trader run-day        (one asyncio process per
 The scheduler is Windows Task Scheduler, under S4U: the tasks run whether or not anyone is logged on (`trader schedule`, D-080). Each task runs `python -m trader.ops.scheduled --root <root> <command>`. That wrapper:
 - sends the job's output to `runtime/logs/scheduled/<job>-<date>.log`;
 - journals a failure as one P2 `scheduled_job_failed` a day, and pushes it;
-- retries a run-day that failed before BOOT until 09:20.
+- retries a run-day that failed before BOOT until 09:20;
+- stands down a run-day start on a weekend or before 07:30 ET. Such a start is Task Scheduler catching up one it missed, and run then it would boot a session hours early, into the task's 10-hour limit (D-093);
+- before starting run-day, reads today's state:
+  - a day that is DONE, or running under another engine's lock: it stands down;
+  - a day that booted with no engine running: it raises the P2 and doesn't restart it (D-092);
+- before each run-day start, waits about 3 minutes at most (180 s, plus one slow name lookup) for the broker's API host to accept a connection, so that a start right at a timer wake doesn't race the network back (D-093).
+
+run-day's task has backup starts at 08:35, 08:45, 08:55, 09:05 and 09:15, each a trigger that can wake the PC (D-092).
+- **Why:** on 2026-12-01 a timer woke the PC at 08:28, after the 08:25 start had passed, and Task Scheduler never started the run it had missed.
+- **While run-day runs,** Task Scheduler ignores the later starts (IgnoreNew).
 
 The watchdog runs every minute, not every 5 minutes, by the human's decision of 2026-11-23 (Phase 6 plan).
 
@@ -87,7 +97,7 @@ Times are config defaults. On **early-close days**:
 | Time | Task | Books | Notes |
 |---|---|---|---|
 | 07:30 | Universe refresh (if not done the night before) | — | assets, SIP daily bars → ATR14/ADV14, corporate actions, OR baselines, EDGAR ticker map |
-| 08:25 | Process start (OS scheduler) | — | Exit cleanly if not a trading day |
+| 08:25 | Process start (OS scheduler); if the day hasn't started, again at 08:35–09:15, every 10 min (D-092) | — | Exit cleanly if not a trading day |
 | 08:30 | Boot | A, B | boot's own checks (not `doctor --quick`); clock skew; the universe if missing; the t−1 regime tags; reconcile each account: today's journal explains a restart, anything else is a P1 and a flatten at max(now, 09:30:05); seed (first use, flat account only) or load the ledgers; book the fees the broker charged (capability `fees_v1`, D-055); set E; start the kill switch, heartbeat, alert pump and stream; write `boot.json` (DECISIONS D-048). **Book B** (D-069): close the LLM attempts a crash left open, note the LLM setup's fingerprint, rebuild its `VerdictStore`; once the stock stream is connected, start `NewsHub` in the background (a day of backfill, then the stream; retried each minute) |
 | 09:00 | Pre-market scan | B | eligible symbols with a price-setting print since 04:00 ET (snapshots, live feed), gapping against the universe's SIP previous close: the top 30 gainers, then up to 10 more with news in the last 18 h, up to 40 in all (`llm/candidates.py`, D-063); news; EDGAR prefetched for each until 09:05 (D-069) |
 | 09:05 | Claude pre-market brief | B | deadline 09:28 (STRATEGY.md §5.2); not asked again after a restart; no attempt starts after 09:27, and then the day mode is normal and the vet judges every signal (D-069) |
@@ -419,7 +429,7 @@ class LLMResult(Generic[T]):
 
 | Command | Purpose | Gate |
 |---|---|---|
-| `doctor [--quick]` | Environment, config, auth (Alpaca A/B, warning when an account may short; `claude auth status`), clock, CLI version, disk, the backup copy folder (`backup.copy`: local, there, writable; SKIP when unset), the PC's sleep settings and wake timers (`machine.sleep`), notifications (`notify`), token age | — |
+| `doctor [--quick]` | Environment, config, auth (Alpaca A/B, warning when an account may short; `claude auth status`), clock, CLI version, disk, the backup copy folder (`backup.copy`: local, there, writable; SKIP when unset), the PC's sleep settings, wake timers and unattended sleep timeout (`machine.sleep`, D-092), notifications (`notify`), token age | — |
 | `universe build [--date]` / `universe or-baseline` | Daily features, OR baselines | — |
 | `stream --symbols … --minutes N` | Dev: print live bars | — |
 | `run-day [--books A\|B\|A,B] [--sim] [--dry-run] [--no-llm]` | The full day; `--no-llm` keeps Book B off for the day | HUMAN GATE until Phase 6 |
@@ -434,7 +444,7 @@ class LLMResult(Generic[T]):
 | `watchdog` | The independent safety check (RISK.md §6, D-082). The scheduler runs it every minute from 09:25 to 16:05; outside its window it exits at once. It prints one line | — |
 | `smoke paper [--marketable [--hold]]` | Places and cancels a non-marketable 1-share OTO in paper; `--marketable` buys the share, then flattens it. It refuses while an engine's heartbeat is fresh. `--marketable --hold`, the fire drill's first step, needs an engine running Book A: its share fills and stays under its stop leg, for that engine to own (D-083) | HUMAN GATE |
 | `smoke llm [--role …] [--schema-mode …] [--tools-flag …] [--no-canary] [--canary-control] [--kill-test]` | A call per role on packs of fictional issuers, the isolation canary, the stop path (D-066) | HUMAN GATE (uses subscription) |
-| `schedule show\|install\|uninstall\|check\|probe [--logon s4u\|interactive] [--with-universe]` | Windows Task Scheduler entries (D-080). `show` changes nothing. `install` refuses without notifications or in a zone that doesn't keep ET's DST, then asks for `INSTALL`. `check` runs `probe` (doctor, then a test push) as a one-off task under the installed account, then deletes it | `install`, `check`: HUMAN GATE G6a |
+| `schedule show\|install\|uninstall\|check\|probe [--logon s4u\|interactive] [--with-universe]` | Windows Task Scheduler entries (D-080), with run-day's backup starts (D-092). `show` changes nothing. `install` refuses without notifications or in a zone that doesn't keep ET's DST, then asks for `INSTALL`. `check` runs `probe` (doctor, then a test push) as a one-off task under the installed account, then deletes it | `install`, `check`: HUMAN GATE G6a |
 | `weekly-job` | The Saturday job: `lessons evaluate --promote`, then `report weekly` (each runs even if the other fails) | — |
 | `backup [--to DIR]` | A checked backup of the journal now, as today's in `runtime/backups` (`db_backups_keep` kept) and copied to `storage.backup_copy_dir` if set; exits 1 if the copy failed. `--to` writes it into an existing folder instead and prunes nothing there (D-084) | — |
 | `retention [--apply]` | Lists what retention deletes under `runtime/` (logs, simulated and replayed days, and recordings and LLM artifacts from before the current epoch); only `--apply` deletes. Run-day applies it after each finished paper day (D-084) | — |

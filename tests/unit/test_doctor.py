@@ -155,7 +155,7 @@ class FakeMarketData:
         self.closed = True
 
 
-NEVER_SLEEPS = SleepSettings(standby_s=0, wake_timers=1)  # this PC's own settings
+NEVER_SLEEPS = SleepSettings(standby_s=0, wake_timers=1, unattended_s=1800)  # this PC's own
 
 
 def make_deps(
@@ -572,10 +572,22 @@ def test_format_report_indents_multiline_details() -> None:
 
 
 SLEEPS = [
-    (SleepSettings(0, 0), "PASS", "never sleeps on AC power; wake timers off"),
-    (SleepSettings(1800, 1), "PASS", "after 30 min idle on AC power; wake timers are on, so the"),
-    (SleepSettings(1800, 0), "WARN", "wake timers off: the 08:25 run-day may not start"),
-    (SleepSettings(600, 2), "WARN", "wake timers important ones only"),
+    (
+        SleepSettings(0, 1, 1800),
+        "PASS",
+        "never sleeps by itself on AC power; wake timers on; a PC a timer wakes stays up 30 min",
+    ),
+    (SleepSettings(1800, 1, 1800), "PASS", "sleeps after 30 min idle on AC power; wake timers on"),
+    (SleepSettings(0, 1, 900), "PASS", "stays up 15 min"),  # run-day's starts are 10 min apart
+    (SleepSettings(0, 1, 0), "PASS", "stays up until someone puts it to sleep"),
+    (SleepSettings(1800, 1, 0), "PASS", "stays up as long as its idle timer allows"),
+    # D-092: someone may still choose Sleep, so a PC that never sleeps by itself needs them too
+    (SleepSettings(0, 0, 1800), "WARN", "but wake timers are off: if it's put to sleep, nothing"),
+    (SleepSettings(1800, 0, 1800), "WARN", "wake timers are off"),
+    (SleepSettings(600, 2, 1800), "WARN", "wake timers are important ones only"),
+    (SleepSettings(0, 1, 120), "WARN", "sleeps again after 2 min, before run-day's next start"),
+    (SleepSettings(0, 1, 899), "WARN", "sleeps again after 14 min"),
+    (SleepSettings(0, 1, None), "WARN", "how long a PC a timer wakes stays up couldn't be read"),
     (None, "WARN", "couldn't be read"),
 ]
 
@@ -583,7 +595,20 @@ SLEEPS = [
 @pytest.mark.parametrize(
     ("settings", "status", "says"),
     SLEEPS,
-    ids=["never sleeps", "sleeps, wakes", "sleeps, no wake timers", "important only", "unreadable"],
+    ids=[
+        "never sleeps",
+        "sleeps, wakes",
+        "stays up 15 min",
+        "stays up",
+        "idle timer, no unattended timeout",
+        "never sleeps, no wake timers",
+        "sleeps, no wake timers",
+        "important only",
+        "back asleep in 2 min",
+        "back asleep in 14 min",
+        "unattended unreadable",
+        "unreadable",
+    ],
 )
 def test_machine_sleep(green: Path, settings: SleepSettings | None, status: str, says: str) -> None:
     found = check(run_doctor(green, make_deps(sleep=settings)), "machine.sleep")

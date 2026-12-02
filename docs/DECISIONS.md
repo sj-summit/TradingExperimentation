@@ -3744,6 +3744,134 @@ Append-only. Each entry records context, the decision, its consequences, and sou
   - If it recurs, journal whether IEX's ask was at or under the limit when the timeout fired, so the weekly report can count paper's missed fills.
   - Changing S§3.3's timeout would be a strategy change, and so a new epoch.
 
+## D-092 — 2026-12-01 had no run: a timer woke the PC after 08:25, and Task Scheduler never started run-day; run-day now has backup starts at 08:35–09:15; the 5 sessions restart on 2026-12-02
+- **Date:** 2026-12-01 · **Status:** Accepted. The human asked for a fix ("I don't want a single point of failure have us set us back 5 days") and approved this design. It takes effect once the human reinstalls the schedule.
+- **Sources:** all read during the session:
+  - the System event log: Kernel-Power 42, 107, 187 and 566, Power-Troubleshooter 1, Kernel-General 1;
+  - `powercfg /lastwake` and `schtasks /Query`;
+  - the watchdog's logs and `runtime/heartbeat.json`.
+- **What happened:**
+
+  | ET | What happened |
+  |---|---|
+  | 01:02:09 | The Start menu asked Windows to sleep. Kernel-Power 187 names `StartMenuExperienceHost.exe`, action 2 (sleep). The PC slept at 01:02:10 ("Application API") |
+  | 08:25:00 | run-day's start time passed while the PC slept |
+  | 08:28:08 | The ACPI wake alarm woke it (`powercfg /lastwake`). run-day didn't start |
+  | from 08:28 | The PC stayed awake, with no sleep logged. Task Scheduler never ran the missed start: its last run stayed 2026-11-30 08:41:31, and its next became 2026-12-02 08:25 |
+  | 09:25:00 | The watchdog's first run started on time. The heartbeat was 60,927 s old, from 11-30's DONE at 16:30:00. Both books were flat with no orders, so it pushed the P2 `engine_down` at 09:25:27 |
+
+  - Nothing traded.
+  - The human didn't start run-day by hand: the scan deadline (09:36:30, RUNBOOK §6.7) was minutes away, and a hand-run day can't count anyway.
+- **What puts the PC to sleep.** Each of the 14 sleeps in the last 30 days has a Kernel-Power 187 naming `StartMenuExperienceHost.exe`: the Start menu's Power → Sleep. The idle timer is off on AC (STANDBYIDLE 0), so Windows never sleeps the PC by itself.
+  - The human says it goes to sleep by itself. Who chooses Sleep is still open.
+  - Either way, the fix is the same: the bot must cope with a sleeping PC.
+- **What Task Scheduler did after a wake.** This was observed, not documented:
+
+  | Wake (ET) | Kind | run-day |
+  |---|---|---|
+  | 11-27 08:27:12 | timer | started at once (D-087) |
+  | 11-30 08:28:11 | timer | not started in the 2 minutes before Windows slept again (D-090) |
+  | 11-30 08:35:33 | not a timer | caught up 6 minutes later, at 08:41:31 (D-090) |
+  | 12-01 08:28:09 | timer | never started, though the PC stayed up |
+
+  - The Saturday job was also caught up 6 minutes after a wake that wasn't a timer (11-28, D-088).
+  - Every start that came while the PC was already awake started on time: run-day at 08:25 on 11-25 and 11-26, and the watchdog at 09:25 on every session day, today's included.
+  - Each timer wake came 2–3 minutes after 08:25.
+  - Why the starts were missed is unknown: Task Scheduler's history was off.
+    - The human turned it on today, elevated: `wevtutil sl Microsoft-Windows-TaskScheduler/Operational /e:true`.
+    - Event Viewer shows it under Applications and Services Logs → Microsoft → Windows → TaskScheduler → Operational.
+- **The fix.** It changes no strategy, risk or prompt.
+  1. **Backup starts** (`ops/scheduler.py`). run-day's task has five more triggers: 08:35, 08:45, 08:55, 09:05 and 09:15 ET, Monday to Friday.
+     - Each can wake the PC, because WakeToRun belongs to the task.
+     - A PC a timer woke stays up 30 minutes (D-090), so the next start comes while it is awake. Such starts have always fired on time.
+     - While run-day runs, Task Scheduler ignores them (IgnoreNew).
+     - 09:15 is the last. A run-day it starts still makes the brief and the scan, as the wrapper's last retry (09:20) does.
+  2. **No automatic restart** (`ops/scheduled.py`). The wrapper reads today's state before it starts run-day, not only after a failure:
+     - DONE, or another engine holding the lock: it stands down quietly;
+     - booted, with no engine running: the engine died. It stands down and raises the P2 `scheduled_job_failed`, because only a human restarts an engine (RUNBOOK §6.6);
+     - a state it can't read: it starts the day anyway.
+  3. **Doctor's `machine.sleep`** (`ops/power.py`, `doctor.py`) also reads the hidden unattended sleep timeout (UNATTENDSLEEP). It warns under 15 minutes: the backup starts are 10 minutes apart, and Windows' default is 2.
+     - It also warns when wake timers are off on a PC that never sleeps by itself, since someone can still put it to sleep.
+     - This PC reads: never sleeps by itself, wake timers on, and a PC a timer woke stays up 30 min. It passes.
+  4. **`trader schedule show`** lists the backup starts.
+     - Its fingerprint now compares every trigger's start and days.
+     - So the run-day task installed on 2026-11-24 reads as "differs" until the human reinstalls.
+- **Side effects.**
+  - On a market holiday, run-day now starts six times. Each start exits at once ("not a trading day").
+  - The watchdog keeps its single 09:25 start.
+- **The 5 sessions.** Today had no run, which breaks the streak (D-081), so 2026-11-30's session doesn't carry over.
+  - The count restarts on 2026-12-02, if the schedule is reinstalled before 08:25. Five clean sessions end on Tuesday 2026-12-08 at the earliest.
+  - D-089's "no code changes during the sessions" holds for the new run. This change came between runs, with the human's approval.
+- **How it was built.** In a separate git worktree during the session, so nothing the watchdog loads changed. It was brought into this folder after the watchdog's last run at 16:05.
+- **For the human:**
+  - Run `uv run trader schedule install` and type INSTALL.
+  - Then run `uv run trader schedule show`: run-day should read "installed, as shown".
+  - Optionally, `powercfg /waketimers` (elevated) lists the run-day task's wake timer for 08:25.
+- **For after Phase 6:** if a start is ever missed again, Task Scheduler's history should say why.
+- **Records:**
+  - RUNBOOK §1, §6.7, §8 and §9.1;
+  - ARCHITECTURE §1, §3 and §4.11;
+  - RISK §9;
+  - PLAN (P6.5 and STATUS);
+  - HANDOFF.
+
+## D-093 — An audit of what could stop the 5 sessions: catch-up starts stand down, run-day waits for the network after a wake, and `install` starts its tasks the next day
+- **Date:** 2026-12-01 · **Status:** Accepted. The human asked for it: "I need you to make absolute sure that we can run 5 consecutive sessions." The code is in the wrapper only, as an extension of D-092's approved fix; the engine is unchanged. It lands with D-092, between sessions.
+- **The audit.**
+  - **Who looked:** six reviewers, one area each: D-092's patch, Task Scheduler, the unattended rule, the start before BOOT, the session through DONE, and the PC.
+  - **The check:** skeptics were told to refute each finding against the code, the event logs and the journal. All of it was read-only.
+  - **What didn't finish:** a usage limit stopped 15 of its 37 agents, which were second opinions on 12 findings and the final completeness pass. Each code change below rests on a finding whose code skeptic confirmed it.
+- **Code change 1: catch-up starts stand down** (`ops/scheduled.py`, `ops/scheduler.py`).
+  - **How a catch-up happens:** Task Scheduler runs a start it missed (the PC off, or asleep with no wake) at its next chance, a few minutes after a later wake or restart (D-088, D-090). The wrapper had no clock check.
+  - **After midnight on a weekday:** the catch-up booted that day's session hours early. The task's 10-hour limit would then have ended it before DONE: started at 00:36, killed at 10:36.
+  - **On a weekend:** run-day syncs the calendar over the network before its "not a trading day" exit. If that failed, its P2 `scheduled_job_failed` counted against Monday's session (`onto()`).
+  - **Now:** a run-day start on a Saturday or Sunday, or before 07:30 ET, stands down quietly: one log line, no journal write, no alert. 07:30 is `catch_up_before`, the first start (08:25) less 55 minutes; a session started then still exits an hour inside the 10-hour limit.
+  - **Unchanged:** other jobs, such as the Saturday weekly-job, run as before. A start the wrapper can't judge (unreadable settings) starts.
+- **Code change 2: run-day waits for the network after a wake.**
+  - **11-27:** run-day started 0.4 s after a timer wake. DNS failed for the first seconds, and the calendar call (4 tries, 3.5–10.5 s of backoff in all) succeeded with tries to spare.
+  - **If it had failed,** run-day would have exited before BOOT. The 2-minute retry would have run the day, but the session wouldn't count (the P2 `scheduled_job_failed`, D-081).
+  - **Now:** before each run-day start, the wrapper opens a TCP connection to the broker's API host (paper-api.alpaca.markets, port 443) and closes it at once. If it fails, the wrapper tries again every 2 s for 180 s, then starts either way. A name lookup that hangs while the network is down can add about 15 s at each end, so the wait is about 3.5 minutes at most.
+  - **The independent review** of this code, by a reviewer that wasn't given the conclusions, found no defect. It drove `main()` at nine ET times, and ran the end-to-end test at shifted clock times with name lookups blocked. Its one suggestion is in: the end-to-end test now checks, in its own process, that the day reads as booted before its subprocess starts. pytest-socket doesn't reach that subprocess.
+  - **How long the network took to come back:** after every resume since July it was back within about 11 s. A start whose network is up isn't delayed.
+- **Smaller changes:**
+  - the end-to-end wrapper test now passes at any hour, including a run across midnight;
+  - day_state's lock comment;
+  - doctor's PASS text for a PC with an idle timer and no unattended timeout.
+- **Install dates every start from the next day** (`first_day` = today + 1), and `schedule show` can't see the date.
+  - **An install after midnight** would start nothing on that day.
+  - **An install or uninstall during a session** ends that day's watchdog runs. The registration at 10:11 today (with the code before D-092, so run-day still has the one 08:25 start) did that: the watchdog's next run became 12-02 09:25. D-092's "installed on 2026-11-24" was out of date by then.
+  - **What follows:**
+    - tonight's install must be before midnight;
+    - never install or uninstall on a session day before run-day exits (RUNBOOK §8);
+    - after an install, check the date (RUNBOOK §9.1).
+- **Found, and left alone for the 5 sessions.** Each is unlikely, and each fix would change the engine on the night the count restarts:
+  - after BOOT, a broker failure in the books' reconcile or boot.json's account read ends the session, which isn't restarted;
+  - EOD gives up after about 6.5 minutes of a trading-API outage, which leaves the day short of DONE;
+  - a broker outage of 30 s or more at 16:00 gives a book that was flat at 15:55 a false P1 `not_flat`;
+  - a universe build that fails at BOOT isn't retried, so the session counts but trades nothing;
+  - a catch-up after 09:36:30 runs a day that arms nothing, and the day still counts as unattended;
+  - a holiday start whose calendar sync fails counts against the next session. There is no holiday before 12-24's early close;
+  - the weekly report's Operations table doesn't show weekend events that count against Monday. `schedule show`'s last five sessions do.
+- **For the human: the PC and the rules** (RUNBOOK §2, §6.3 and §8):
+  - **Install tonight, before midnight,** then check the start dates. Done at 19:43: all three tasks read "installed, as shown", and run-day's six starts are dated 2026-12-02.
+  - **Until 12-08's session is DONE:**
+    - hide Sleep from the power menu, so the PC (idle timer off) stays on overnight and 08:25 starts with no wake;
+    - set the power button to turn off the display, and the sleep button to do nothing;
+    - don't shut down on Sunday to Thursday nights.
+  - **Don't step in,** evenings and weekends included. A `halt`, `flatten`, `resume`, `smoke paper` or hand-run `run-day` counts against the session it's typed in: after DONE that is the same day's, and on a weekend Monday's.
+  - **Claude usage.** Book B's calls share the human's Claude subscription, and this audit hit its 5-hour limit.
+    - **During a session,** a limit halts Book B for the day (`llm_degraded`, a P2). The session still counts, but Book B's day is lost.
+    - **So:** no heavy Claude use (workflows, long agent runs) on session days before 16:30.
+  - **Optional:**
+    - Task Scheduler's history at 64 MB (it holds about 4 session days at 10 MB);
+    - the BIOS's restore-on-power-loss set to on.
+- **Records:**
+  - RUNBOOK §2, §6.3, §6.7, §8 and §9.1;
+  - ARCHITECTURE §1;
+  - RISK §9;
+  - PLAN (P6.5 and STATUS);
+  - HANDOFF.
+
 ## Open questions to resolve during the build (record answers as new entries)
 
 - **Q1 (P1.2):** Is Alpaca's `movers` (top market movers) endpoint available on the free plan? If not, use the IEX snapshot gap scan. **Partly answered: D-024** (the 09:00 scan uses snapshots either way); doctor's `data.movers` check records availability once keys exist. **Answered by doctor on 2026-10-10: available** (`data.movers` PASS; the screener returned 10 gainers).

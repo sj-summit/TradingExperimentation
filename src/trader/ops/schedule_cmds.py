@@ -22,6 +22,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -143,7 +144,8 @@ def _days(entry: TaskEntry) -> str:
 
 
 def when(entry: TaskEntry, shift: timedelta) -> str:
-    """``Mon-Fri 09:25-16:05 ET, every 1 min`` (with the PC's clock when it isn't ET)."""
+    """``Mon-Fri 09:25-16:05 ET, every 1 min`` (with the PC's clock when it isn't ET), and the
+    backup starts (D-092)."""
     text = f"{_days(entry)} {entry.at:%H:%M}"
     if entry.until is not None:
         text += f"-{entry.until:%H:%M}"
@@ -155,7 +157,17 @@ def when(entry: TaskEntry, shift: timedelta) -> str:
         text += f" ({local} on this PC)"
     if entry.every is not None:
         text += f", every {int(entry.every.total_seconds() // 60)} min"
+    if entry.backups:
+        text += f"; if the day hasn't started, again at {_listed(entry.backups, timedelta(0))}"
+        if shift:
+            text += f" ({_listed(entry.backups, shift)} on this PC)"
     return text
+
+
+def _listed(times: tuple[clock_time, ...], shift: timedelta) -> str:
+    """``08:35, 08:45 and 08:55``."""
+    words = [f"{local_time(at, shift):%H:%M}" for at in times]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
 def _settings(entry: TaskEntry) -> str:

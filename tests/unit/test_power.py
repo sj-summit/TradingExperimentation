@@ -34,7 +34,13 @@ def test_a_refusal_is_not_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sleep_settings_reading() -> None:
-    assert not SleepSettings(standby_s=0, wake_timers=1).sleeps
-    assert SleepSettings(standby_s=900, wake_timers=1).sleeps
-    assert SleepSettings(standby_s=900, wake_timers=1).wakes
-    assert not SleepSettings(standby_s=900, wake_timers=2).wakes
+    assert not SleepSettings(standby_s=0, wake_timers=1, unattended_s=1800).sleeps
+    assert SleepSettings(standby_s=900, wake_timers=1, unattended_s=1800).sleeps
+    assert SleepSettings(standby_s=900, wake_timers=1, unattended_s=1800).wakes
+    assert not SleepSettings(standby_s=900, wake_timers=2, unattended_s=1800).wakes
+
+
+def test_the_unattended_timeout_is_the_hidden_unattendsleep_setting() -> None:
+    """D-090/D-092: what `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-...` set."""
+    assert power.GUID_UNATTENDED_SLEEP == "7bc4a2f9-d8fc-4469-b07b-33eb785aaca0"
+    assert power.GUID_SLEEP_SUBGROUP == "238c9fa8-0aad-41ed-83f4-97be242c8f20"

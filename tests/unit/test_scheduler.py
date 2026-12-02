@@ -19,10 +19,11 @@ from trader.config import load_config
 from trader.core.clock import ET
 from trader.ops import schedule_cmds
 from trader.ops.schedule_cmds import ScheduleDeps
-from trader.ops.scheduled import log_path
+from trader.ops.scheduled import RETRY_UNTIL, log_path
 from trader.ops.scheduler import (
     FOLDER,
     NAMESPACE,
+    WEEKDAYS,
     Output,
     ScheduleError,
     Schtasks,
@@ -140,6 +141,11 @@ def test_the_jobs_in_et(repo: Path) -> None:
     )
     assert run_day.days == watchdog.days == ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
     assert run_day.path == "\\ai-day-trader\\run-day"
+    # D-092: if the 08:25 start is missed, run-day starts at the next of these
+    assert run_day.backups == (time(8, 35), time(8, 45), time(8, 55), time(9, 5), time(9, 15))
+    assert run_day.starts == (time(8, 25), *run_day.backups)
+    assert watchdog.backups == weekly.backups == ()
+    assert watchdog.starts == (time(9, 25),)
 
 
 def test_the_universe_job_only_when_asked(repo: Path) -> None:
@@ -154,7 +160,59 @@ def test_the_universe_job_only_when_asked(repo: Path) -> None:
 
 def test_run_day_starts_five_minutes_before_boot(repo: Path) -> None:
     set_yaml(repo / "config" / "settings.yaml", "schedule.boot", "08:00")
-    assert entries(load_config(repo).settings)[0].at == time(7, 55)
+    run_day = entries(load_config(repo).settings)[0]
+    assert run_day.at == time(7, 55)
+    assert (run_day.backups[0], run_day.backups[-1]) == (time(8, 5), time(8, 45))
+
+
+def test_run_day_starts_again_if_the_first_start_is_missed(repo: Path) -> None:
+    """D-092: on 2026-12-01 a wake timer woke the PC at 08:28, after the 08:25 start had passed,
+    and Task Scheduler never started run-day. Each backup start is a trigger of its own: one
+    that comes while the PC is awake fires, and each can wake it. While run-day runs, a trigger
+    is ignored (IgnoreNew)."""
+    run_day = entries(load_config(repo).settings)[0]
+    assert run_day.starts[-1] < RETRY_UNTIL  # in time for the brief, as a retry is
+    xml = task_xml(run_day, TARGET, shift=timedelta(0), first_day=date(2026, 12, 2))
+    ns = {"t": NAMESPACE}
+    triggers = ElementTree.fromstring(xml.split("\n", 1)[1]).findall(
+        "t:Triggers/t:CalendarTrigger", ns
+    )
+    assert [t.findtext("t:StartBoundary", namespaces=ns) for t in triggers] == [
+        f"2026-12-02T{hm}:00" for hm in ("08:25", "08:35", "08:45", "08:55", "09:05", "09:15")
+    ]
+    for trigger in triggers:
+        days = trigger.find("t:ScheduleByWeek/t:DaysOfWeek", ns)
+        assert days is not None
+        assert tuple(day.tag.rsplit("}", 1)[-1] for day in days) == WEEKDAYS
+        assert trigger.find("t:Repetition", ns) is None
+    assert "<WakeToRun>true</WakeToRun>" in xml
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
+    found = fingerprint(xml)
+    assert found["time"] == "08:25:00,08:35:00,08:45:00,08:55:00,09:05:00,09:15:00"
+    assert found["days"] == ",".join(WEEKDAYS)  # the same days on each, said once
+
+
+def test_an_install_from_before_the_backup_starts_differs(repo: Path) -> None:
+    run_day = entries(load_config(repo).settings)[0]
+    ours = task_xml(run_day, TARGET, shift=timedelta(0), first_day=date(2026, 12, 2))
+    before = task_xml(
+        dataclasses.replace(run_day, backups=()),
+        TARGET,
+        shift=timedelta(0),
+        first_day=date(2026, 11, 25),
+    )
+    assert differences(ours, before) == [
+        "time: '08:25:00' -> '08:25:00,08:35:00,08:45:00,08:55:00,09:05:00,09:15:00'"
+    ]
+    other_days = before.replace("          <Friday />\n", "")
+    assert "days: 'Monday,Tuesday,Wednesday,Thursday' -> " in "; ".join(
+        differences(ours, other_days)
+    )
+    one_trigger_off = ours.replace("          <Friday />\n", "", 1)  # any trigger's days count
+    assert differences(ours, one_trigger_off) == [
+        "days: 'Monday,Tuesday,Wednesday,Thursday;Monday,Tuesday,Wednesday,Thursday,Friday' -> "
+        "'Monday,Tuesday,Wednesday,Thursday,Friday'"
+    ]
 
 
 # ---------------------------------------------------------------- time zones
@@ -289,6 +347,7 @@ def test_the_trigger_follows_the_pc_clock(repo: Path) -> None:
     run_day = entries(load_config(repo).settings)[0]
     xml = task_xml(run_day, TARGET, shift=timedelta(hours=-3), first_day=date(2026, 11, 24))
     assert "<StartBoundary>2026-11-24T05:25:00</StartBoundary>" in xml  # no offset: wall clock
+    assert "<StartBoundary>2026-11-24T06:15:00</StartBoundary>" in xml  # the last backup start
     assert "<Repetition>" not in xml
 
 
@@ -439,7 +498,10 @@ def test_show_changes_nothing(ready: Path) -> None:
     )
     text = "\n".join(lines)
     assert "Runs as PC\\trader, whether you're logged on or not (S4U" in text
-    assert "run-day     Mon-Fri 08:25 ET" in text
+    assert (
+        "run-day     Mon-Fri 08:25 ET; if the day hasn't started, again at 08:35, 08:45, 08:55, "
+        "09:05 and 09:15" in text
+    )
     assert "watchdog    Mon-Fri 09:25-16:05 ET, every 1 min" in text
     assert "weekly-job  Sat 10:00 ET" in text
     assert (

@@ -8,6 +8,11 @@ the Phase 6 plan's decision 10; DECISIONS D-081).
 - **sleep_settings()** reads the active power scheme's AC values through powrprof: the standby
   timeout in seconds (0 means never) and whether wake timers are allowed (0 off, 1 on, 2 only
   important ones), the values ``powercfg /query`` shows. None where they can't be read.
+  - It also reads the hidden "System unattended sleep timeout" (UNATTENDSLEEP). That is how long
+    a PC a timer woke stays up when nobody uses it; Windows' default is 2 minutes.
+  - On 2026-11-30 the PC slept again 2 minutes after its 08:28 wake, before run-day started
+    (D-090). run-day's backup starts, 10 minutes apart, need a woken PC to stay up longer
+    (D-092). That one alone may be None.
 """
 
 import sys
@@ -21,6 +26,7 @@ ES_SYSTEM_REQUIRED = 0x00000001
 GUID_SLEEP_SUBGROUP = "238c9fa8-0aad-41ed-83f4-97be242c8f20"  # powercfg's SUB_SLEEP
 GUID_STANDBY_TIMEOUT = "29f6c1db-86da-48c5-9fdb-f2b67b1f44da"  # STANDBYIDLE
 GUID_ALLOW_RTC_WAKE = "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"  # RTCWAKE
+GUID_UNATTENDED_SLEEP = "7bc4a2f9-d8fc-4469-b07b-33eb785aaca0"  # UNATTENDSLEEP (hidden)
 
 
 def set_execution_state(flags: int) -> int:
@@ -50,6 +56,7 @@ def keep_awake() -> Iterator[bool]:
 class SleepSettings:
     standby_s: int  # on AC power; 0 means never
     wake_timers: int  # 0 disabled, 1 enabled, 2 important wake timers only
+    unattended_s: int | None  # a timer-woken PC's sleep timeout on AC; 0 never; None unread
 
     @property
     def sleeps(self) -> bool:
@@ -93,8 +100,9 @@ def sleep_settings() -> SleepSettings | None:
             return None if code != 0 else int(value.value)
 
         standby, wake = read(GUID_STANDBY_TIMEOUT), read(GUID_ALLOW_RTC_WAKE)
+        unattended = read(GUID_UNATTENDED_SLEEP)
     finally:
         ctypes.windll.kernel32.LocalFree(scheme)
     if standby is None or wake is None:
         return None
-    return SleepSettings(standby_s=standby, wake_timers=wake)
+    return SleepSettings(standby_s=standby, wake_timers=wake, unattended_s=unattended)

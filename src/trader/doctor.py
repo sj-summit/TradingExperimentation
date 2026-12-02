@@ -494,28 +494,54 @@ def _backup_copy(cfg: AppConfig) -> Result:
 
 
 WAKE_TIMERS = {0: "off", 1: "on", 2: "important ones only"}
+UNATTENDED_MIN_S = 15 * 60  # run-day's starts are 10 minutes apart (D-092)
 
 
 def _sleep(deps: DoctorDeps) -> Result:
     """RISK.md section 9: the PC mustn't sleep on weekdays from 08:15 to 16:45 ET. run-day keeps
-    it awake while it runs (D-081); between sessions it may sleep if a wake timer can start
-    the 08:25 task."""
+    it awake while it runs (D-081). Before that it may be asleep, by its idle timer or because
+    someone chose Sleep (D-092), so wake timers must be on, and a PC a timer woke must stay up
+    past run-day's next start, 10 minutes on (D-090, D-092)."""
     found = deps.sleep()
     if found is None:
         return "WARN", (
             "the PC's sleep settings couldn't be read: make sure it doesn't sleep on weekdays "
             "from 08:15 to 16:45 ET"
         )
-    wake = WAKE_TIMERS.get(found.wake_timers, str(found.wake_timers))
-    if not found.sleeps:
-        return "PASS", f"never sleeps on AC power; wake timers {wake}"
-    idle = f"sleeps after {found.standby_s // 60} min idle on AC power"
-    if found.wakes:
-        return "PASS", f"{idle}; wake timers are on, so the 08:25 task wakes it"
-    return "WARN", (
-        f"{idle} with wake timers {wake}: the 08:25 run-day may not start. Set sleep to never, "
-        "or allow wake timers (Power Options)"
+    idle = (
+        f"sleeps after {found.standby_s // 60} min idle on AC power"
+        if found.sleeps
+        else "never sleeps by itself on AC power"
     )
+    if not found.wakes:
+        wake = WAKE_TIMERS.get(found.wake_timers, str(found.wake_timers))
+        return "WARN", (
+            f"{idle}, but wake timers are {wake}: if it's put to sleep, nothing wakes it for "
+            "run-day. Allow wake timers (Power Options)"
+        )
+    stays = found.unattended_s
+    if stays is None:
+        return "WARN", (
+            f"{idle}; wake timers on; how long a PC a timer wakes stays up couldn't be read: "
+            "set the unattended sleep timeout to 30 min (RUNBOOK §8)"
+        )
+    if 0 < stays < UNATTENDED_MIN_S:
+        return "WARN", (
+            f"{idle}; wake timers on, but a PC a timer wakes sleeps again after "
+            f"{_span(stays)}, before run-day's next start: set the unattended sleep timeout to "
+            "30 min (RUNBOOK §8)"
+        )
+    if stays:
+        up = _span(stays)
+    else:  # 0: no unattended timeout of its own
+        up = (
+            "as long as its idle timer allows" if found.sleeps else "until someone puts it to sleep"
+        )
+    return "PASS", f"{idle}; wake timers on; a PC a timer wakes stays up {up}"
+
+
+def _span(seconds: int) -> str:
+    return f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
 
 
 def _notify(cfg: AppConfig) -> Result:
